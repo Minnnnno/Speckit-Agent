@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "typeRoots": ["C:/Work/SIT-Canvas/node_modules/@types"],
+    "types": [],
+    "paths": {
+      "@sit-canvas/react": ["C:/Work/SIT-Canvas/react/src/index.ts"],
+      "react": ["C:/Work/SIT-Canvas/node_modules/@types/react"],
+      "react/jsx-runtime": ["C:/Work/SIT-Canvas/node_modules/@types/react/jsx-runtime"],
+      "react-dom/client": ["C:/Work/SIT-Canvas/node_modules/@types/react-dom/client"]
+    }
+  },
+  "include": ["src"]
+}

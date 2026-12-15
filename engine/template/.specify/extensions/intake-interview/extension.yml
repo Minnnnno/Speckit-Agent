@@ -1,0 +1,25 @@
+schema_version: "1.0"
+
+extension:
+  id: intake-interview
+  name: "Intake interview"
+  version: "0.1.0"
+  description: "Interview a person one question at a time, through a fixed checklist, before a spec is written."
+  category: "process"
+  effect: "read-only"
+  author: speckit-intake (local)
+  repository: https://example.invalid/local/speckit-intake
+  license: MIT
+
+requires:
+  speckit_version: ">=1.0.0"
+
+provides:
+  commands:
+    - name: speckit.intake-interview.run
+      file: commands/speckit.intake-interview.run.md
+      description: "Interview the person through a checklist, one question at a time, before the spec is written"
+
+tags:
+  - "requirements"
+  - "interview"

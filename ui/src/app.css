@@ -1,0 +1,16 @@
+/* App-specific layout only. Every value is a SIT Canvas token. */
+.intake-page { max-width: var(--sit-content-max); }
+.intake-muted { color: var(--sit-text-muted); font-size: var(--sit-text-sm); }
+.intake-question { font-size: var(--sit-text-lg); font-weight: 600; }
+.intake-you { color: var(--sit-text-muted); }
+.intake-activity { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sit-space-1); color: var(--sit-text-muted); font-size: var(--sit-text-sm); }
+.intake-activity li { display: flex; gap: var(--sit-space-2); align-items: center; }
+.intake-dictate { display: inline-flex; flex-wrap: wrap; gap: var(--sit-space-3); align-items: center; }
+.intake-dictate__status { color: var(--sit-text-muted); font-size: var(--sit-text-sm); }
+.intake-md { display: grid; gap: var(--sit-space-3); overflow-wrap: anywhere; }
+.intake-md-h { font-size: var(--sit-text-base); font-weight: 700; margin: 0; }
+.intake-pre { font-family: var(--sit-font-mono); font-size: var(--sit-text-sm); background: var(--sit-surface-2); border: 1px solid var(--sit-border); border-radius: var(--sit-radius-md); padding: var(--sit-space-3); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+kbd { font-family: var(--sit-font-mono); font-size: var(--sit-text-sm); border: 1px solid var(--sit-border-strong); border-radius: var(--sit-radius-sm); padding: 0 var(--sit-space-1); }
+.intake-list, .intake-md ul, .intake-md ol { padding-left: var(--sit-space-6); margin: 0; display: grid; gap: var(--sit-space-1); }
+.intake-list, .intake-md ul { list-style: disc; }
+.intake-md ol { list-style: decimal; }

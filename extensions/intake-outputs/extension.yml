@@ -1,0 +1,26 @@
+schema_version: "1.0"
+
+extension:
+  id: intake-outputs
+  name: "Intake outputs"
+  version: "0.1.0"
+  description: "Turn a clarified spec.md into three hand-off files: requirements.md (machine-readable), user-stories.md (for people) and technical-stories.md (for the delivery team)."
+  category: "process"
+  effect: "read-write"
+  author: speckit-intake (local)
+  repository: https://example.invalid/local/speckit-intake
+  license: MIT
+
+requires:
+  speckit_version: ">=1.0.0"
+
+provides:
+  commands:
+    - name: speckit.intake-outputs.generate
+      file: commands/speckit.intake-outputs.generate.md
+      description: "Write requirements.md, requirements.json, user-stories.md and technical-stories.md from the current feature spec"
+
+tags:
+  - "requirements"
+  - "user-stories"
+  - "handoff"

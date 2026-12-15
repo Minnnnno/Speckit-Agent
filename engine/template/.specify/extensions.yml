@@ -1,0 +1,7 @@
+installed:
+- assess
+- intake-interview
+- intake-outputs
+settings:
+  auto_execute_hooks: true
+hooks: {}

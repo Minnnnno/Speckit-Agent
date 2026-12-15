@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "extensions": {
+    "assess": {
+      "version": "1.0.2",
+      "source": "local",
+      "manifest_hash": "sha256:c446e95c0cfc9482eb794fa90d428c5da3257162515db2cebd9ae3ec534d1919",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.assess.intake",
+          "speckit.assess.research",
+          "speckit.assess.define",
+          "speckit.assess.shape",
+          "speckit.assess.decide"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-11T06:23:51.186309+00:00"
+    },
+    "intake-interview": {
+      "version": "0.1.0",
+      "source": "local",
+      "manifest_hash": "sha256:36fc55d3c98fc5abadb7726d076e2c6013974825b0fb505bc737db2b52b2dc45",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.intake-interview.run"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-14T03:51:51.155815+00:00"
+    },
+    "intake-outputs": {
+      "version": "0.1.0",
+      "source": "local",
+      "manifest_hash": "sha256:603458e92b8e6a668e54f46210aff157ae319c74194ddb29c80630f40fc9fbc3",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.intake-outputs.generate"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-14T03:51:52.957423+00:00"
+    }
+  }
+}

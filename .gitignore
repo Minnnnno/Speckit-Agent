@@ -1,0 +1,13 @@
+sessions/
+ui/dist/
+engine/whisper/
+__pycache__/
+*.pyc
+.cache/
+node_modules/
+.env
+
+# Internal: test results and product rules based on internal documents. Do not publish.
+findings/
+FINDINGS.md
+engine/template/.specify/memory/constitution.md

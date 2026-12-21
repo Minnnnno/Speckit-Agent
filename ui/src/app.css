@@ -1,5 +1,6 @@
 /* App-specific layout only. Every value is a SIT Canvas token. */
 .intake-page { max-width: var(--sit-content-max); }
+.sit-shell:not(.sit-shell--public) .intake-page { padding-inline: 0; }
 .intake-muted { color: var(--sit-text-muted); font-size: var(--sit-text-sm); }
 .intake-question { font-size: var(--sit-text-lg); font-weight: 600; }
 .intake-you { color: var(--sit-text-muted); }
@@ -14,3 +15,25 @@ kbd { font-family: var(--sit-font-mono); font-size: var(--sit-text-sm); border: 
 .intake-list, .intake-md ul, .intake-md ol { padding-left: var(--sit-space-6); margin: 0; display: grid; gap: var(--sit-space-1); }
 .intake-list, .intake-md ul { list-style: disc; }
 .intake-md ol { list-style: decimal; }
+
+.intake-request { white-space: pre-wrap; margin: 0; }
+.intake-story { display: grid; gap: var(--sit-space-1); }
+.intake-story__text { font-weight: 400; }
+.intake-frame { width: 100%; height: 75vh; border: 1px solid var(--sit-border); border-radius: var(--sit-radius-md); background: var(--sit-surface); }
+/* Swagger UI has no dark mode. */
+.intake-frame--light { color-scheme: light; background: white; }
+/* SIT Canvas has no board yet, so the columns are laid out here. The cards are SIT Canvas cards. */
+.intake-board { display: grid; gap: var(--sit-gap); grid-template-columns: repeat(4, minmax(11rem, 1fr)); overflow-x: auto; align-items: start; }
+.intake-board > section { display: grid; gap: var(--sit-space-3); align-content: start; min-height: 12rem; padding: var(--sit-space-2); background: var(--sit-surface-2); border-radius: var(--sit-radius-md); }
+.intake-board [draggable="true"] { cursor: grab; }
+.intake-burndown { width: 100%; max-width: 48rem; height: auto; }
+.intake-burndown text { fill: var(--sit-text-muted); font: var(--sit-text-xs) var(--sit-font-sans); }
+.intake-burndown .grid { stroke: var(--sit-border); }
+.intake-burndown .ideal { fill: none; stroke: var(--sit-text-muted); stroke-width: 2; stroke-dasharray: 5 5; }
+.intake-burndown .left { fill: none; stroke: var(--sit-series-1); stroke-width: 2.5; }
+.intake-burndown .now { fill: var(--sit-series-1); }
+.intake-status { min-width: 10rem; }
+.intake-step { display: inline-grid; place-items: center; flex: none; width: var(--sit-space-6); height: var(--sit-space-6); border: 1px solid var(--sit-border-strong); border-radius: 50%; font: 600 var(--sit-text-xs)/1 var(--sit-font-mono); }
+[aria-current="page"] > .intake-step { border-color: currentColor; }
+/* On a narrow screen there is no room, so sign out from the account menu. */
+@media (max-width: 44rem) { .intake-sign-out { display: none; } }

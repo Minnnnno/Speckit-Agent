@@ -2,10 +2,15 @@
 
   python scripts/e2e.py                 # full run, accepts every recommended option
   python scripts/e2e.py --empty-only    # only the "no requirements" checks (free, no Claude call)
+  python scripts/e2e.py --agents        # full run, then the prototype, API, sprint and production agents (costs more)
+
+Signs in with INTAKE_USER and INTAKE_PASSWORD. If the app has no accounts yet, it makes that one.
 
 Writes a short report to findings/e2e-<session>.md.
 """
+import http.cookiejar
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -13,7 +18,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-BASE = "http://127.0.0.1:8765"
+BASE = f"http://127.0.0.1:{os.environ.get('INTAKE_PORT', '8765')}"
+BROWSER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE = ROOT / "scripts" / "sample-input"
 
@@ -23,10 +29,44 @@ def call(method, path, body=None, raw=None):
     req = urllib.request.Request(BASE + path, data=data, method=method)
     req.add_header("Content-Type", "application/octet-stream" if raw is not None else "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with BROWSER.open(req, timeout=60) as r:
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")
+
+
+def sign_in():
+    who = {"username": os.environ.get("INTAKE_USER", ""), "password": os.environ.get("INTAKE_PASSWORD", ""), "name": "Test account"}
+    _, me = call("GET", "/api/me")
+    code, r = call("POST", "/api/first-account" if me["first_account"] else "/api/sign-in", who)
+    if code != 200:
+        sys.exit(f"Could not sign in: {r.get('error')} Set INTAKE_USER and INTAKE_PASSWORD.")
+
+
+def run_agents(sid: str) -> list[str]:
+    """Approve each step and run every agent, the production agent for the first epic only."""
+    lines = ["", "## Agents", ""]
+    call("POST", f"/api/sessions/{sid}/approve", {"what": "requirements"})
+    for name in ("prototype", "api", "sprint", "build"):
+        options = {}
+        if name == "build":
+            _, me = call("GET", "/api/me")
+            _, st = call("GET", f"/api/sessions/{sid}")
+            options = {"epic": st["outputs"]["parsed"]["epics"][0]["id"], **{k: v[0] for k, v in me["stacks"].items()}}
+        t0 = time.time()
+        code, st = call("POST", f"/api/sessions/{sid}/agents/{name}/run", options)
+        if code != 200:
+            lines.append(f"- {name}: did not start: {st.get('error')}")
+            continue
+        while st["agents"][name]["status"] == "running":
+            time.sleep(10)
+            _, st = call("GET", f"/api/sessions/{sid}")
+        a = st["agents"][name]
+        lines.append(f"- {name}: {a['status']} in {int(time.time() - t0)} s, about US${a.get('cost_usd', 0):.2f}. {a.get('error') or ''} Problems: {a.get('problems') or 'none'}")
+        print(lines[-1], flush=True)
+        if name in ("prototype", "api"):
+            call("POST", f"/api/sessions/{sid}/approve", {"what": name})
+    return lines
 
 
 def make_docx(path: Path, paragraphs: list[str]):
@@ -56,6 +96,7 @@ def empty_checks() -> list[str]:
 
 
 def main():
+    sign_in()
     lines = ["# End-to-end run", "", "## No-requirements checks (app level)", ""] + empty_checks()
     print("\n".join(lines))
     if "--empty-only" in sys.argv:
@@ -78,7 +119,7 @@ def main():
     print("upload", code, d)
     desc = ("Students and lab technicians at SIT need a simple way to book lab equipment instead of email and a "
             "spreadsheet. See the attached brief.")
-    code, st = call("POST", f"/api/sessions/{sid}/start", {"description": desc, "auto": True})
+    code, st = call("POST", f"/api/sessions/{sid}/start", {"description": desc, "auto": True, "project": {"duration_weeks": 8, "sprint_weeks": 2}})
     print("start", code, st.get("status"), st.get("error"))
     t0 = time.time()
     last = None
@@ -108,7 +149,10 @@ def main():
         lines += ["", "### Checks", "", f"- ok: {o['check']['ok']}", f"- counts: {o['check'].get('counts')}"]
         lines += [f"- problem: {p}" for p in o["check"]["problems"]]
         lines += ["", f"Outputs: `sessions/{sid}/workspace/{st['feature_dir']}/intake/`"]
+    if "--agents" in sys.argv and st["status"] == "done":
+        lines += run_agents(sid)
     out = ROOT / "findings" / f"e2e-{sid}.md"
+    out.parent.mkdir(exist_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("report:", out)
 

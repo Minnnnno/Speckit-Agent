@@ -1,44 +1,62 @@
 # Spec Kit intake
 
-A web app for turning an idea, or a pile of documents, into requirements. It uses GitHub's open-source [Spec Kit](https://github.com/github/spec-kit) through Claude Code, so the person never touches a terminal.
+A web app that takes a project from an idea to a sprint board. Each step is done by its own agent, run through Claude Code, so the person never touches a terminal. The requirements step uses GitHub's open-source [Spec Kit](https://github.com/github/spec-kit).
 
-The person can:
-- type, or speak, what they need;
-- upload documents for Claude to read;
-- answer a detailed interview, one question at a time;
-- receive three outputs.
+| Step | What you get | For |
+|---|---|---|
+| **Overview** | Epics such as Login or Payment, with progress and open questions | Management |
+| **Requirements** | User stories by epic, functional and non-functional requirements, a test plan, and issues | Business users, developers |
+| **Prototype** | Clickable screens made with SIT Canvas | Everyone |
+| **APIs** | API contracts in Swagger UI, and a request document for each department | Developers, system owners |
+| **Production code** | Code and tests for one epic, with the technology you choose | Developers |
+| **Sprints** | Sprint plan, kanban board, burndown, velocity and sprint reports | The delivery team |
 
-There are two ways to run an intake:
+A person approves the requirements, and then the API contracts, before the steps that depend on them can start. If the requirements change, later work is marked out of date. [docs/agents.md](docs/agents.md) explains how the agents share files, and how to plug in another UI agent.
+
+There are two ways to gather requirements:
 - **Detailed interview** (the default, for accurate user stories). Claude works through a checklist and asks as many questions as the feature needs. Each question may show a recommended option, but nothing is chosen in advance. **I don't know yet** keeps a question open, so nothing is guessed.
 - **Quick draft** (switch on **Follow all recommended options** before starting). Claude answers its own questions and the intake runs without stopping. Expect more guesses, marked as assumptions.
 
 ## Run it
 
 ```powershell
-cd C:\Work\speckit-intake
-.\setup.ps1     # once: Spec Kit template, extensions, UI build
+cd C:\Work\speckit-intake\speckit-intake
+.\setup.ps1     # once, and after any change to ui/
 .\start.ps1     # opens http://127.0.0.1:8765
 ```
 
+If Windows says that running scripts is disabled, use `.\start.cmd` instead. It changes no settings.
+
+The first time, the app asks you to create an account. That person is the administrator, and adds other people from the account menu. Projects made before there were accounts belong to the administrator.
+
 Needs:
 - Python 3.11+ (standard library only).
-- Node 18+ (build only).
+- Node 18+, to build the interface and prototypes.
 - About 500 MB of disk for whisper.cpp and its speech model, which `setup.ps1` downloads to `engine/whisper`.
 - Claude Code, signed in.
-- The Spec Kit CLI (`specify`). The default is the copy in `C:\Work\intake-test\.tools\uv-bin`; set `SPECIFY_BIN` to use another.
+- The Spec Kit CLI (`specify`), only if `engine/template` is missing. Set `SPECIFY_BIN` to its path.
 - The SIT Canvas repo at `C:\Work\SIT-Canvas`; set `SIT_CANVAS` to use another. The UI is built from SIT Canvas's own React source, esbuild and React, so this app installs no npm packages.
 
 Optional settings:
 - `CLAUDE_BIN`: the Claude Code executable.
 - `INTAKE_MODEL`: the model to use. `start.ps1` defaults to `claude-sonnet-5-5`; set `claude-opus-5-5` for the most thorough drafts.
+- `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`: send the agents' requests through an AI gateway, such as SIT's LiteLLM gateway, instead of your own Claude sign-in. Set `INTAKE_MODEL` to the gateway's name for the model. Claude Code reads these itself. Not tested here, because it needs a key from the gateway's administrator.
 - `INTAKE_PORT`: the port to serve on (default 8765).
 - `INTAKE_WHISPER_LANG`: the language people dictate in (default `en`; `auto` detects it).
 - `INTAKE_WHISPER_MODEL`: the path of another whisper.cpp model file.
-- `INTAKE_TURN_TIMEOUT`: how long one step may run, in seconds (default 1200).
+- `INTAKE_TURN_TIMEOUT`: how long one requirements step may run, in seconds (default 1200).
+- `INTAKE_MAX_RUNS`: how many agents may run at once (default 3). Others wait.
+- `INTAKE_HOME`: where projects and accounts are kept (default: this folder).
+- `INTAKE_PROTOTYPE_COMMAND`: another UI agent to run instead of ours. See `docs/agents.md`.
+- `INTAKE_PUBLIC_URL`: the HTTPS address people use, when the app runs behind a web server.
+- `INTAKE_BUILD_RUNS_TESTS`: `1` lets the production agent run commands, so it can run the tests. On by default on your own computer, and off when other computers can reach the app.
 
 A headless check, with the server running:
 - `python scripts/e2e.py --empty-only`: the "no requirements" checks. Free.
 - `python scripts/e2e.py`: a full intake from a sample brief, accepting every recommended option. It writes a report to `findings/`.
+- `python scripts/e2e.py --agents`: the same, then every other agent.
+
+These need `INTAKE_USER` and `INTAKE_PASSWORD`. Without a server, `python -m unittest discover tests` checks the sums, the rules and the access control for free.
 
 ## How it works
 
@@ -51,7 +69,7 @@ Browser (React + SIT Canvas)  ──HTTP──▶  server/app.py (stdlib)  ─�
                                        specs/001-…/intake/{requirements.md, requirements.json, user-stories.md, technical-stories.md}
 ```
 
-Each intake goes through three steps, all in one Claude Code conversation.
+Gathering requirements takes three steps, all in one Claude Code conversation. Each later agent has its own conversation.
 
 **Detailed interview:**
 
@@ -69,19 +87,22 @@ The server, not Claude, saves every question and answer in the person's own word
 
 A short system prompt (`UI_DRIVER` in `server/app.py`) makes Claude end each question with a JSON block: the question, options, recommended option and reason. The UI uses that block to draw the buttons. If the block is missing, the server falls back to Spec Kit's own Markdown format: `**Recommended:** Option A`, then a table of options.
 
-## The outputs
+## The requirements files
 
 | File | For | What is in it |
 |---|---|---|
-| `requirements.json` | Software | Schema `speckit-intake/requirements@1`. It holds actors, requirements (ID, type, priority, status, source, acceptance), user stories, technical stories, assumptions, open questions and decisions. It is the source the other three files are written from. |
+| `requirements.json` | Software | Schema `speckit-intake/requirements@2`. It holds actors, epics, requirements (ID, type, priority, status, source, acceptance), user stories, technical stories, the test plan, assumptions, open questions and decisions. The other files are written from it. |
 | `requirements.md` | Software first | YAML front matter. Then one `## <ID>` section per requirement, with the same keys in the same order. Then the full JSON embedded. A parser can rely on the layout. |
-| `user-stories.md` | Business users | "As a …, I want …, so that …" stories with acceptance criteria, in plain English. The UI shows them in the **User stories** tab. |
+| `epics.md` | Management | Each feature, why it matters, its priority and its user stories. Made by code. |
+| `user-stories.md` | Business users | "As a …, I want …, so that …" stories with acceptance criteria, in plain English. The UI shows them by epic. Open a story to see how you will know it works. |
 | `technical-stories.md` | The delivery team | Work items by area (frontend, backend, data and so on), with tasks, "done when", dependencies and estimates. Each traces back to user stories and requirement IDs. Technology choices are marked as proposals. |
+| `test-plan.md` | Developers and testers | Test-driven development: at least one test per acceptance criterion, with test data, written before any code. Made by code. |
 
 The server checks `requirements.json` after every run:
 - Does it parse?
 - Does every reference point to an ID that exists?
-- Does every user story have acceptance criteria and at least one technical story?
+- Is every user story in one epic, with acceptance criteria and at least one technical story?
+- Does every acceptance criterion have a test?
 - Does every requirement name a real source, or is it marked as an assumption?
 - Is every answer the person gave used somewhere? Is anything marked decided that they left open?
 
@@ -100,11 +121,14 @@ Press **Dictate**, allow the microphone, speak, then press **Stop**. The words a
 
 ## Files
 
-- `server/app.py`: the web server, the session runner and the output check.
+- `server/app.py`: the web server and the requirements step.
+- `server/agents.py`: the other agents, approvals, and what is out of date. Their instructions are in `agents/`.
+- `server/claude.py`: runs Claude Code. `server/requirements.py`, `server/contracts.py` and `server/board.py`: the checks and sums.
+- `server/auth.py`: accounts.
 - `server/speech.py`: dictation, through whisper.cpp.
-- `ui/`: the React app. `src/App.tsx` holds the screens, `src/Dictate.tsx` the voice button and `src/Markdown.tsx` a safe renderer for Claude's messages. `build.mjs` builds it.
+- `ui/`: the React app. `src/App.tsx` holds the interview, `src/Requirements.tsx`, `src/Agents.tsx` and `src/Sprints.tsx` the other screens, `src/Dictate.tsx` the voice button and `src/Markdown.tsx` a safe renderer for Claude's messages. `build.mjs` builds it.
 - `extensions/intake-interview/` and `extensions/intake-outputs/`: the local Spec Kit extensions.
-- `engine/template/`: the Spec Kit project that each session copies, with `assess`, `intake-interview` and `intake-outputs` installed. After editing an extension, run `specify extension add --dev --force ..\..\extensions\<name>` in this folder.
+- `engine/template/`: the Spec Kit project that each session copies, with `assess`, `intake-interview` and `intake-outputs` installed. After editing an extension, run `python scripts/install_extension.py <name>`.
 - `PLUGINS.md`: the Spec Kit plugin survey.
 - `scripts/e2e.py`: a headless end-to-end check.
 
@@ -131,15 +155,18 @@ The detailed test results are kept outside this repository.
 
 ## Limits
 
-- **It runs on one machine** for one user at a time. There is no sign-in and no access control, and it listens on 127.0.0.1 only. The SIT Canvas header still shows a **Sign in** button, which does nothing.
+- **Accounts are a stand-in** for SIT single sign-on. Several people can use the app at once and see only the projects shared with them. Everyone on a project can change everything in it.
+- **It listens on 127.0.0.1 only**, so other computers cannot reach it until it is hosted (see below).
+- **The requirements agent can run PowerShell**, because Spec Kit's scripts need it. Only upload documents you trust.
+- **Production code needs an engineer's review** and the security vendor's test. The test results shown are the agent's own report.
+- **Velocity and burndown** come from what people do on the board. There is no velocity until a sprint is finished.
 - **Uploads and specs stay on this machine**, in `sessions/`. The text is sent to Anthropic through Claude Code, so do not upload documents that cannot go to a cloud model under SIT policy.
 - **Each intake costs money**: US$1.50 to US$2 for a detailed interview with Sonnet 5.5 in testing. The screen shows Claude Code's own estimate.
 - **Accessibility:** the UI uses SIT Canvas components but has not had the full SIT Canvas test pass (axe, keyboard, 200% zoom). I checked it only with headless Chrome screenshots.
-- **Hosting:** it cannot run on Vercel or similar, because each step runs for minutes, starts other programs and saves files. It needs a server that stays on, plus sign-in, HTTPS, an Anthropic API key and PDF reading that works without Windows.
+- **Hosting:** it cannot run on Vercel or similar, because each step runs for minutes, starts other programs and saves files. It needs a server that stays on, plus HTTPS, SIT single sign-on, an Anthropic API key and PDF reading that works without Windows.
 - **Page numbers** quoted from a PDF are sometimes wrong, mostly when the printed numbers differ from the PDF's own. Check them before relying on them.
 - **Not built yet:**
-  - changing an answer afterwards and writing the stories again;
   - separate project rules for each app;
   - the `assess` extension, which is installed but not wired in for vague input;
   - PowerPoint and Excel uploads (see MarkItDown in `PLUGINS.md`);
-  - pushing stories to Jira or Azure DevOps.
+  - sending the board to Jira or Azure DevOps.

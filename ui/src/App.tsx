@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Accordion,
   Alert,
@@ -15,7 +16,6 @@ import {
   Fieldset,
   Footer,
   Icon,
-  LinkButton,
   PageHeader,
   Radio,
   Row,
@@ -24,15 +24,17 @@ import {
   Stack,
   Stepper,
   Switch,
-  Table,
-  Tabs,
   TextAreaField,
   ThemeProvider,
   type HeaderBanner,
 } from '@sit-canvas/react';
-import { api, type Answer, type Question, type RequirementsDoc, type SessionState } from './api';
+import { api, SignedOut, type Me, type Question, type SessionItem, type SessionState } from './api';
+import { People, SignIn } from './Account';
 import { Dictate } from './Dictate';
 import { Markdown } from './Markdown';
+import { Project, ProjectNav, tabFromUrl, type Tab } from './Project';
+import { ProjectFields, readProject } from './ProjectFields';
+import { Results } from './Requirements';
 
 const banner: HeaderBanner = { audience: 'staff', photo: '/banner.jpg', focus: '50% 40%' };
 
@@ -47,20 +49,55 @@ function sessionIdFromUrl(): string | null {
   return m ? m[1] : null;
 }
 
+/** The account menu also has Sign out, but people did not find it there. SIT Canvas's header has no place for a button of our own. */
+function SignOutButton({ onClick }: { onClick: () => void }) {
+  const [header, setHeader] = useState<Element | null>(null);
+  useEffect(() => setHeader(document.querySelector('.sit-header')), []);
+  return header && createPortal(<Button size="sm" className="intake-sign-out" onClick={onClick}>Sign out</Button>, header);
+}
+
 export default function App() {
-  return (
+  const [me, setMe] = useState<Me | null>(null);
+  const [people, setPeople] = useState(false);
+  const load = useCallback(() => void api.me().then(setMe, () => undefined), []);
+  useEffect(() => {
+    load();
+    window.addEventListener('signed-out', load);
+    return () => window.removeEventListener('signed-out', load);
+  }, [load]);
+  const user = me?.user;
+  const signOut = () => void api.signOut().finally(() => window.location.assign('/'));
+  const shell = (content: ReactNode, nav?: ReactNode) => (
     <ThemeProvider persona="staff" mode="auto" density="default">
       <AppShell
-        header={<AppHeader logoSrc="/logo.png" logoHref="/" product="Spec Kit intake" subtitle="Requirements" banner={banner} />}
+        nav={nav}
+        header={
+          <AppHeader
+            logoSrc="/logo.png"
+            logoHref="/"
+            product="Spec Kit intake"
+            subtitle="Idea to sprint"
+            banner={banner}
+            user={user && { name: user.name, initials: user.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase(), role: user.admin ? 'Administrator' : undefined }}
+            accountItems={user?.admin ? [{ id: 'people', label: people ? 'Back to projects' : 'Manage people', icon: 'users', onSelect: () => setPeople(!people) }] : undefined}
+            onSignIn={() => document.querySelector<HTMLInputElement>('input[name=username]')?.focus()}
+            onSignOut={signOut}
+          />
+        }
         footer={<Footer links={[{ label: 'How it works', href: 'https://github.com/github/spec-kit' }]} />}
       >
-        <Main />
+        {user && <SignOutButton onClick={signOut} />}
+        {content}
       </AppShell>
     </ThemeProvider>
   );
+  if (!me) return shell(<Spinner label="Loading" showLabel size="lg" />);
+  if (!user) return shell(<SignIn me={me} onSignedIn={load} />);
+  return people ? shell(<People />) : <Main me={me} shell={shell} />;
 }
 
-function Main() {
+function Main({ me, shell }: { me: Me; shell: (content: ReactNode, nav?: ReactNode) => ReactNode }) {
+  const [tab, setTab] = useState<Tab>(tabFromUrl());
   const [id, setId] = useState<string | null>(sessionIdFromUrl());
   const [state, setState] = useState<SessionState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,8 +106,9 @@ function Main() {
     if (!id) return;
     try {
       setState(await api.get(id));
+      setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      if (!(e instanceof SignedOut)) setError((e as Error).message);
     }
   }, [id]);
 
@@ -78,11 +116,13 @@ function Main() {
     void refresh();
   }, [refresh]);
 
+  // Quick while an agent works. Otherwise now and then, to show what other people on the project changed.
+  const working = state?.status === 'running' || Object.values(state?.agents ?? {}).some((a) => a.status === 'running');
   useEffect(() => {
-    if (!state || state.status !== 'running') return;
-    const t = window.setInterval(() => void refresh(), 1500);
+    if (!state || state.status === 'new') return;
+    const t = window.setInterval(() => document.hidden || void refresh(), working ? 2000 : 10000);
     return () => window.clearInterval(t);
-  }, [state, refresh]);
+  }, [state === null, state?.status, working, refresh]);
 
   const newSession = async () => {
     setError(null);
@@ -96,7 +136,19 @@ function Main() {
     }
   };
 
-  return (
+  useEffect(() => {
+    const back = () => setTab(tabFromUrl());
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, []);
+  const go = (t: Tab) => {
+    window.history.pushState(null, '', `/s/${id}/${t}`);
+    setTab(t);
+    window.scrollTo(0, 0);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); // closes the menu on a narrow screen
+  };
+
+  return shell(
     <div className="sit-container intake-page">
       {error && (
         <Alert tone="danger" title="Something went wrong">
@@ -107,17 +159,20 @@ function Main() {
         <Home onNew={newSession} />
       ) : state.status === 'new' ? (
         <StartForm state={state} onChange={setState} />
+      ) : !state.outputs ? (
+        <Progress state={state} onChange={setState} title />
       ) : (
-        <Progress state={state} onChange={setState} />
+        <Project state={state} onChange={setState} me={me} tab={tab} go={go} requirements={<Progress state={state} onChange={setState} />} />
       )}
-    </div>
+    </div>,
+    state?.outputs && <ProjectNav state={state} tab={tab} go={go} />,
   );
 }
 
 /* ---------------------------------------------------------------- home */
 
 function Home({ onNew }: { onNew: () => void }) {
-  const [items, setItems] = useState<Array<{ id: string; title: string; status: string; created: string; mode?: string; auto?: boolean; files?: string[]; answers?: number }>>([]);
+  const [items, setItems] = useState<SessionItem[]>([]);
   useEffect(() => {
     api.list().then((r) => setItems(r.sessions), () => setItems([]));
   }, []);
@@ -125,23 +180,23 @@ function Home({ onNew }: { onNew: () => void }) {
     <Stack>
       <PageHeader
         title="Turn an idea into requirements"
-        lead="Describe what you need, or upload the documents you already have. You answer questions one at a time, or choose a quick draft. Then you get user stories, technical stories and requirements."
+        lead="Describe what you need, or upload the documents you already have, and answer questions one at a time. You get epics, user stories, requirements and a test plan. Then other agents make a prototype, API contracts, production code and a sprint plan from them."
         actions={
           <Button variant="primary" iconRight="arrow-right" onClick={onNew}>
-            Start a new intake
+            Start a new project
           </Button>
         }
       />
       <Card>
-        <CardHead title="Recent intakes" />
+        <CardHead title="Recent projects" />
         {items.length === 0 ? (
           <CardBody>
-            <EmptyState title="No intakes yet" level={3}>
-              Your intakes will appear here.
+            <EmptyState title="No projects yet" level={3}>
+              Your projects, and those shared with you, appear here.
             </EmptyState>
           </CardBody>
         ) : (
-          <RowList>
+          <RowList plain>
             {items.map((s) => (
               <Row
                 key={s.id}
@@ -198,8 +253,9 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
     onChange(await api.get(state.id));
   };
 
-  const submit = async (ev: FormEvent) => {
+  const submit = async (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
+    const project = readProject(ev.currentTarget);
     if (!text.trim() && state.documents.length === 0) {
       setProblem('Add a short description of what you need, or upload at least one document.');
       requestAnimationFrame(() => summary.current?.focus());
@@ -207,7 +263,7 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
     }
     setBusy(true);
     try {
-      onChange(await api.start(state.id, text, auto));
+      onChange(await api.start(state.id, text, auto, project));
     } catch (e) {
       setProblem((e as Error).message);
       requestAnimationFrame(() => summary.current?.focus());
@@ -227,6 +283,9 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
             </Alert>
           </div>
         )}
+        <Fieldset legend="How long is the project?">
+          <ProjectFields project={state.project} />
+        </Fieldset>
         <TextAreaField
           id="f-desc"
           label="Describe the service or change"
@@ -247,7 +306,7 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
           />
           <span role="status" className="intake-muted">{uploadNote}</span>
           {state.documents.length > 0 && (
-            <RowList>
+            <RowList plain>
               {state.documents.map((d) => (
                 <Row
                   key={d.name}
@@ -277,7 +336,7 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
 
 /* ---------------------------------------------------------------- progress */
 
-function Progress({ state, onChange }: { state: SessionState; onChange: (s: SessionState) => void }) {
+function Progress({ state, onChange, title }: { state: SessionState; onChange: (s: SessionState) => void; title?: boolean }) {
   const mode = state.mode ?? 'quick';
   const steps = STEPS[mode];
   const current = Math.max(1, STAGES[mode].indexOf(state.stage ?? '') + 1);
@@ -290,12 +349,16 @@ function Progress({ state, onChange }: { state: SessionState; onChange: (s: Sess
 
   return (
     <Stack>
-      <Stepper label="Intake progress" current={state.status === 'done' ? steps.length : current} steps={steps} />
-      <PageHeader
-        title={state.title || 'Intake'}
-        lead={state.auto && state.status !== 'done' ? 'Following the recommended option for every question.' : undefined}
-        actions={<StatusBadge status={state.status} />}
-      />
+      {title && (
+        <>
+          <Stepper label="Intake progress" current={current} steps={steps} />
+          <PageHeader
+            title={state.title || 'Intake'}
+            lead={state.auto ? 'Following the recommended option for every question.' : undefined}
+            actions={<StatusBadge status={state.status} />}
+          />
+        </>
+      )}
       {state.status === 'running' && (
         <Card>
           <CardBody>
@@ -327,7 +390,7 @@ function Progress({ state, onChange }: { state: SessionState; onChange: (s: Sess
       {state.status === 'waiting' && state.question && (
         <QuestionCard key={state.transcript.length} state={state} question={state.question} headingRef={heading} onChange={onChange} />
       )}
-      {state.status === 'done' && state.outputs && <Results state={state} headingRef={heading} />}
+      {state.outputs && <Results state={state} onChange={onChange} headingRef={heading} />}
       <Conversation state={state} />
     </Stack>
   );
@@ -535,184 +598,6 @@ function Conversation({ state }: { state: SessionState }) {
             </Stack>
           ),
         },
-      ]}
-    />
-  );
-}
-
-/* ---------------------------------------------------------------- results */
-
-function Results({ state, headingRef }: { state: SessionState; headingRef: React.RefObject<HTMLHeadingElement | null> }) {
-  const o = state.outputs!;
-  const d = o.parsed;
-  const dl = (name: string) => `/api/sessions/${state.id}/download/${name}`;
-  return (
-    <Stack>
-      <h2 className="sit-h2" ref={headingRef} tabIndex={-1}>
-        Your requirements are ready
-      </h2>
-      {o.check.ok ? (
-        <Alert tone="success" title="All checks passed">
-          Every user story has acceptance criteria and at least one technical story, and every reference points to something that exists.
-        </Alert>
-      ) : (
-        <Alert tone="warning" title="Some checks need a look">
-          <ul className="intake-list">{o.check.problems.slice(0, 8).map((p) => <li key={p}>{p}</li>)}</ul>
-        </Alert>
-      )}
-      {d && (
-        <p className="intake-muted">
-          {d.requirements.length} requirements · {d.user_stories.length} user stories · {d.technical_stories.length} technical stories · {d.open_questions.length} open questions · cost about US${state.cost_usd.toFixed(2)}
-        </p>
-      )}
-      <Tabs
-        label="Outputs"
-        tabs={[
-          { id: 'stories', label: 'User stories', panel: d ? <UserStories d={d} /> : <Markdown text={o['user-stories.md'] ?? ''} /> },
-          { id: 'tech', label: 'Technical stories', panel: d ? <TechStories d={d} /> : <Markdown text={o['technical-stories.md'] ?? ''} /> },
-          { id: 'reqs', label: 'Requirements', panel: d ? <Requirements d={d} /> : <Markdown text={o['requirements.md'] ?? ''} /> },
-          ...(state.decisions.length ? [{ id: 'answers', label: 'Your answers', panel: <Answers answers={state.decisions} /> }] : []),
-          {
-            id: 'files',
-            label: 'Files',
-            panel: (
-              <Stack>
-                <p>requirements.md and requirements.json are for other tools to read. The story files are for people.</p>
-                <RowList>
-                  {[
-                    ['requirements.md', 'For computers: fixed layout, stable IDs, JSON embedded'],
-                    ['requirements.json', 'For computers: the same content as JSON'],
-                    ['user-stories.md', 'For business users'],
-                    ['technical-stories.md', 'For the delivery team'],
-                    ['spec.md', 'The Spec Kit specification it was built from'],
-                    ...(state.decisions.some((a) => a.id) ? [['clarifications.md', 'Every question and your answer']] : []),
-                  ].map(([n, m]) => (
-                    <Row key={n} title={n} meta={m} action={<LinkButton size="sm" href={dl(n)} iconLeft="download">Download {n}</LinkButton>} />
-                  ))}
-                </RowList>
-                <p className="intake-muted">Saved in the session folder under {state.feature_dir}/intake.</p>
-              </Stack>
-            ),
-          },
-        ]}
-      />
-    </Stack>
-  );
-}
-
-function Answers({ answers }: { answers: Answer[] }) {
-  const state = { closed: 'Answered', open: 'Still open', automatic: 'Accepted automatically' };
-  return (
-    <Stack>
-      {answers.map((a, i) => (
-        <Card key={a.id ?? i}>
-          <CardBody>
-            <Stack>
-              <p>
-                <strong>{[a.id, a.area].filter(Boolean).join(' · ')}</strong> {a.question}
-              </p>
-              <p>{a.answer}</p>
-              {a.state && (
-                <Cluster>
-                  <Badge tone={a.state === 'closed' ? 'success' : 'warning'}>{state[a.state]}</Badge>
-                </Cluster>
-              )}
-            </Stack>
-          </CardBody>
-        </Card>
-      ))}
-    </Stack>
-  );
-}
-
-function withArticle(role: string): string {
-  const r = role.replace(/^as\s+/i, '').trim();
-  if (/^(a|an|the)\s/i.test(r)) return r;
-  return `${/^[aeiou]/i.test(r) ? 'an' : 'a'} ${r}`;
-}
-
-function UserStories({ d }: { d: RequirementsDoc }) {
-  const pri: Record<string, string> = { P1: 'Must have', P2: 'Should have', P3: 'Nice to have' };
-  return (
-    <Stack>
-      <p>{d.feature.summary}</p>
-      {d.user_stories.map((u) => (
-        <Card key={u.id} as="article">
-          <CardHead title={`${u.id}: ${u.title}`} level={3} actions={<Badge tone={u.priority === 'P1' ? 'primary' : 'neutral'}>{pri[u.priority] ?? u.priority}</Badge>} />
-          <CardBody>
-            <Stack>
-              <p>
-                As {withArticle(u.as_a)}, I want {u.i_want.replace(/^i want\s+/i, '')}, so that {u.so_that.replace(/^so that\s+/i, '').replace(/\.$/, '')}.
-              </p>
-              <h4 className="intake-md-h">How we will know it works</h4>
-              <ul className="intake-list">{u.acceptance_criteria.map((a) => <li key={a}>{a}</li>)}</ul>
-            </Stack>
-          </CardBody>
-        </Card>
-      ))}
-      {d.assumptions.length > 0 && (
-        <Card>
-          <CardHead title="Things we assumed" level={3} />
-          <CardBody>
-            <ul className="intake-list">{d.assumptions.map((a) => <li key={a.id}>{a.text}</li>)}</ul>
-          </CardBody>
-        </Card>
-      )}
-      {d.open_questions.length > 0 && (
-        <Card>
-          <CardHead title="Questions still open" level={3} />
-          <CardBody>
-            <ul className="intake-list">{d.open_questions.map((q) => <li key={q.id}>{q.question}{q.proposed_answer ? ` Proposed: ${q.proposed_answer}` : ''}</li>)}</ul>
-          </CardBody>
-        </Card>
-      )}
-    </Stack>
-  );
-}
-
-function TechStories({ d }: { d: RequirementsDoc }) {
-  return (
-    <Stack>
-      {d.technical_stories.map((t) => (
-        <Card key={t.id} as="article">
-          <CardHead title={`${t.id}: ${t.title}`} level={3} actions={<Badge tone="info">{t.area}{t.estimate ? ` · ${t.estimate}` : ''}</Badge>} />
-          <CardBody>
-            <Stack>
-              <p>{t.description}</p>
-              {t.tasks.length > 0 && (
-                <>
-                  <h4 className="intake-md-h">Tasks</h4>
-                  <ul className="intake-list">{t.tasks.map((x) => <li key={x}>{x}</li>)}</ul>
-                </>
-              )}
-              <h4 className="intake-md-h">Done when</h4>
-              <ul className="intake-list">{t.acceptance_criteria.map((x) => <li key={x}>{x}</li>)}</ul>
-              <p className="intake-muted">
-                Delivers {t.user_stories.join(', ') || 'no user story'} · Requirements {t.requirements.join(', ') || 'none'}
-                {t.depends_on.length ? ` · Depends on ${t.depends_on.join(', ')}` : ''}
-              </p>
-            </Stack>
-          </CardBody>
-        </Card>
-      ))}
-    </Stack>
-  );
-}
-
-function Requirements({ d }: { d: RequirementsDoc }) {
-  const tone = (s: string) => (s === 'decided' ? 'success' : s === 'open' ? 'warning' : 'neutral') as 'success' | 'warning' | 'neutral';
-  return (
-    <Table
-      label="Requirements"
-      getRowId={(r) => r.id}
-      rows={d.requirements}
-      columns={[
-        { key: 'id', header: 'ID' },
-        { key: 'statement', header: 'Requirement' },
-        { key: 'type', header: 'Type' },
-        { key: 'priority', header: 'Priority' },
-        { key: 'status', header: 'Status', render: (r) => <Badge tone={tone(r.status)}>{r.status}</Badge> },
-        { key: 'source', header: 'Source' },
       ]}
     />
   );

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from e2e import ROOT, call  # noqa: E402
+from e2e import ROOT, call, sign_in  # noqa: E402
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 SHOTS = ROOT / "findings" / "screens"
@@ -36,6 +36,7 @@ def wait(sid: str, t0: float) -> dict:
 
 
 def main():
+    sign_in()
     t0 = time.time()
     _, s = call("POST", "/api/sessions", {})
     sid = s["id"]

@@ -52,6 +52,7 @@ Ask in this order, because behaviour matters most for user stories. Each phrase 
 11. **Quality:** accessibility standard, page speed and where it is measured, devices and browsers, availability and maintenance.
 12. **Access and hosting:** how each role signs in, other systems it connects to, and where data must be kept.
 13. **Who decides:** who approves scope, personal data, quality, and hosting. One question is enough.
+14. **Tests:** for the two or three rules that matter most, one real example with actual values and the result the person expects, including a case that must be refused. Then what must be shown to work before launch, and who tries it out and signs it off. These become the test plan, which is written before any code.
 
 After items 1 to 8, go through each journey once more as a tester would: for every step, what could be different, and do you know what should happen? Ask about each gap.
 

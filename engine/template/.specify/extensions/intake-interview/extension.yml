@@ -3,7 +3,7 @@ schema_version: "1.0"
 extension:
   id: intake-interview
   name: "Intake interview"
-  version: "0.1.0"
+  version: "0.2.0"
   description: "Interview a person one question at a time, through a fixed checklist, before a spec is written."
   category: "process"
   effect: "read-only"

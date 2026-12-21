@@ -11,3 +11,5 @@ node_modules/
 findings/
 FINDINGS.md
 engine/template/.specify/memory/constitution.md
+data/
+ui/vendor/

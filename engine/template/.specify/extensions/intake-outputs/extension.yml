@@ -3,8 +3,8 @@ schema_version: "1.0"
 extension:
   id: intake-outputs
   name: "Intake outputs"
-  version: "0.1.0"
-  description: "Turn a clarified spec.md into three hand-off files: requirements.md (machine-readable), user-stories.md (for people) and technical-stories.md (for the delivery team)."
+  version: "0.3.0"
+  description: "Turn a clarified spec.md into hand-off files: requirements (with epics and a test plan), user stories and technical stories."
   category: "process"
   effect: "read-write"
   author: speckit-intake (local)

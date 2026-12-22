@@ -185,8 +185,16 @@ if (-not (& $az cognitiveservices account show -n $ai -g $ResourceGroup --query 
         "ANTHROPIC_DEFAULT_HAIKU_MODEL=$SmallModel" -o none
 }
 
-# Only one copy may run: the newest. Azure can leave the one before it running for a while.
+# Only one copy may run: the newest. Azure can leave the one before it running for a while, so once the newest is
+# healthy (not before, or nothing would answer), the others are stopped.
 $latest = Az containerapp show -n $state.app -g $ResourceGroup --query properties.latestRevisionName -o tsv
+Write-Host "Waiting for $latest to start"
+for ($i = 0; $i -lt 60; $i++) {
+    $health = & $az containerapp revision show -n $state.app -g $ResourceGroup --revision $latest --query properties.healthState -o tsv 2>$null
+    if ($health -eq "Healthy") { break }
+    Start-Sleep 10
+}
+if ($health -ne "Healthy") { throw "$latest did not start. See: az containerapp logs show -n $($state.app) -g $ResourceGroup --revision $latest" }
 foreach ($r in (Az containerapp revision list -n $state.app -g $ResourceGroup --query "[?properties.active].name" -o tsv)) {
     if ($r -and $r -ne $latest) { Az containerapp revision deactivate -n $state.app -g $ResourceGroup --revision $r -o none }
 }

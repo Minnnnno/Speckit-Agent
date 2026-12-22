@@ -47,3 +47,6 @@ kbd { font-family: var(--sit-font-mono); font-size: var(--sit-text-sm); border: 
 .intake-tree { width: 100%; overflow-x: auto; border: 1px solid var(--sit-border, #d0d4da); border-radius: var(--sit-radius-md, 8px); background: var(--sit-surface, #fff); cursor: grab; }
 .intake-tree-list { margin: 0; padding-left: var(--sit-space-5, 1.25rem); }
 .intake-tree-list ul { padding-left: var(--sit-space-5, 1.25rem); }
+.intake-legend { display: flex; flex-wrap: wrap; gap: var(--sit-space-2, 0.5rem) var(--sit-space-4, 1rem); font-size: 0.875rem; color: var(--sit-text-muted, #50555e); }
+.intake-legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.intake-legend i { display: inline-block; width: 1.4rem; height: 0.9rem; border: 2px solid; border-radius: 4px; }

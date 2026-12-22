@@ -231,20 +231,22 @@ function FlowGraph({ d, live, state }: { d: RequirementsDoc; live: Live | null; 
   const epicNodes: TreeNode[] = epics.map((e) => {
     const stories: TreeNode[] = d.user_stories.filter((u) => u.epic === e.id).map((u) => ({
       id: `${e.id}/${u.id}`,
-      name: `${u.id}: ${u.title}`,
+      name: `${u.id} ${u.title}`,
+      sub: `${u.requirements.length} requirements`,
       detail: `${u.id}: as a ${u.as_a}, I want ${u.i_want}, so that ${u.so_that}`,
       status: STORY_STATUS[storyStatus(u.id, live, state)],
       children: u.requirements.map((id) => ({
         id: `${e.id}/${u.id}/${id}`,
-        name: `${id}: ${reqs.get(id)?.statement ?? ''}`,
+        name: `${id} ${reqs.get(id)?.statement ?? ''}`,
+        sub: kind(reqs.get(id)),
         detail: `${id} (${kind(reqs.get(id))}): ${reqs.get(id)?.statement ?? ''}`,
         status: trace.get(id) ? TRACE_STATUS[trace.get(id)!.status] : undefined,
       })),
     }));
     const done = stories.filter((s) => s.status === 'done').length;
-    return { id: e.id, name: `${e.name} (${done} of ${stories.length})`, detail: `${e.id}: ${e.name}. ${done} of ${stories.length} user stories done.`, status: roll(stories.map((s) => s.status!)), children: stories };
+    return { id: e.id, name: e.name, sub: `${done} of ${stories.length} stories done`, detail: `${e.id}: ${e.name}. ${done} of ${stories.length} user stories done.`, status: roll(stories.map((s) => s.status!)), children: stories };
   });
-  const root: TreeNode = { id: 'product', name: d.feature.title, detail: `${d.feature.title}: ${epics.length} epics, ${d.user_stories.length} user stories`, status: roll(epicNodes.map((e) => e.status!)), children: epicNodes };
+  const root: TreeNode = { id: 'product', root: true, name: d.feature.title, sub: `${epics.length} epics · ${d.user_stories.length} user stories`, detail: `${d.feature.title}: ${epics.length} epics, ${d.user_stories.length} user stories`, status: roll(epicNodes.map((e) => e.status!)), children: epicNodes };
   return (
     <Card>
       <CardHead title="The product at a glance" level={2} />

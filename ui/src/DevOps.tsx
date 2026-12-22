@@ -260,24 +260,25 @@ function traceTree(state: SessionState, rows: TraceRow[]): TreeNode {
   const roll = (s: TreeStatus[]): TreeStatus => (!s.length ? 'todo' : s.every((x) => x === 'done') ? 'done' : s.some((x) => x === 'done' || x === 'progress') ? 'progress' : s.some((x) => x === 'none') ? 'none' : 'todo');
   const reqNode = (r: TraceRow, at: string): TreeNode => ({
     id: `${at}/${r.id}`,
-    name: `${r.id} (${r.type}): ${r.statement}`,
+    name: `${r.id} ${r.statement}`,
+    sub: r.type,
     detail: `${r.id} (${r.type}): ${r.statement}`,
     status: TREE_STATUS[r.status],
     children: [
-      ...r.work.map((w) => ({ id: `${at}/${r.id}/${w}`, name: `Work ${w}`, detail: `Work item ${w} in DevOps`, status: (r.work_done.includes(w) ? 'done' : 'todo') as TreeStatus })),
-      ...r.tests.map((x) => ({ id: `${at}/${r.id}/${x}`, name: `Test ${x}${r.tests_passed.includes(x) ? ': passed' : r.tests_failed.includes(x) ? ': failed' : ''}`, detail: `Test ${x}`, status: (r.tests_passed.includes(x) ? 'done' : r.tests_failed.includes(x) ? 'progress' : 'todo') as TreeStatus })),
+      ...r.work.map((w) => ({ id: `${at}/${r.id}/${w}`, name: `${w}`, sub: 'Work in DevOps', detail: `Work item ${w} in DevOps`, status: (r.work_done.includes(w) ? 'done' : 'todo') as TreeStatus })),
+      ...r.tests.map((x) => ({ id: `${at}/${r.id}/${x}`, name: `${x}`, sub: r.tests_passed.includes(x) ? 'Test passed' : r.tests_failed.includes(x) ? 'Test failed' : 'Test not run yet', detail: `Test ${x}`, status: (r.tests_passed.includes(x) ? 'done' : r.tests_failed.includes(x) ? 'progress' : 'todo') as TreeStatus })),
     ],
   });
   const epics: TreeNode[] = (d.epics ?? []).map((e) => {
     const stories: TreeNode[] = d.user_stories.filter((u) => u.epic === e.id).map((u) => {
       const reqs = rows.filter((r) => r.stories.includes(u.id)).map((r) => reqNode(r, `${e.id}/${u.id}`));
-      return { id: `${e.id}/${u.id}`, name: `${u.id}: ${u.title}`, detail: `${u.id}: ${u.title}`, status: roll(reqs.map((r) => r.status!)), children: reqs };
+      return { id: `${e.id}/${u.id}`, name: `${u.id} ${u.title}`, sub: `${reqs.length} requirements`, detail: `${u.id}: ${u.title}`, status: roll(reqs.map((r) => r.status!)), children: reqs };
     });
-    return { id: e.id, name: `${e.id}: ${e.name}`, detail: `${e.id}: ${e.name}`, status: roll(stories.map((s) => s.status!)), children: stories };
+    return { id: e.id, name: e.name, sub: `${e.id} · ${stories.length} user stories`, detail: `${e.id}: ${e.name}`, status: roll(stories.map((s) => s.status!)), children: stories };
   });
   const loose = rows.filter((r) => !r.stories.length).map((r) => reqNode(r, 'none'));
-  if (loose.length) epics.push({ id: 'none', name: 'Not tied to a user story', detail: 'Requirements for the whole product, such as quality and limits', status: roll(loose.map((r) => r.status!)), children: loose });
-  return { id: 'product', name: d.feature.title, detail: `${d.feature.title}: ${rows.length} requirements`, status: roll(epics.map((e) => e.status!)), children: epics };
+  if (loose.length) epics.push({ id: 'none', name: 'For the whole product', sub: `${loose.length} requirements`, detail: 'Requirements for the whole product, such as quality and limits', status: roll(loose.map((r) => r.status!)), children: loose });
+  return { id: 'product', root: true, name: d.feature.title, sub: `${rows.length} requirements`, detail: `${d.feature.title}: ${rows.length} requirements`, status: roll(epics.map((e) => e.status!)), children: epics };
 }
 
 const STATUS_TONE = { done: 'success', 'in progress': 'warning', 'not started': 'neutral', 'no work planned': 'danger' } as const;

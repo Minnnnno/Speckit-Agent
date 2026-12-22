@@ -4,17 +4,24 @@ import { Button, Cluster, Spinner, Stack } from '@sit-canvas/react';
 export type TreeStatus = 'done' | 'progress' | 'todo' | 'none';
 export interface TreeNode {
   id: string;
-  /** Short text on the diagram. */
+  /** The title in the box. */
   name: string;
+  /** A second line in the box, such as "FR" or "3 of 4 stories done". */
+  sub?: string;
   /** The full text, shown on hover and in the list. */
   detail?: string;
   status?: TreeStatus;
+  /** The top of the diagram is drawn in the brand colour. */
+  root?: boolean;
   children?: TreeNode[];
 }
 
 export const STATUS_TEXT: Record<TreeStatus, string> = { done: 'done', progress: 'in progress', todo: 'not started', none: 'no work planned' };
-// Colours that read on light and dark backgrounds, and differ in lightness as well as hue.
-const COLOUR: Record<TreeStatus, string> = { done: '#2e8540', progress: '#d29b00', todo: '#8a8f98', none: '#c62828' };
+// A light fill and a strong edge for each status: the text stays dark and readable, and the edge carries the colour.
+const FILL: Record<TreeStatus, string> = { done: '#e3f4e6', progress: '#fff3cd', todo: '#f1f2f4', none: '#fde2e1' };
+const EDGE: Record<TreeStatus, string> = { done: '#2e8540', progress: '#c48a00', todo: '#8a8f98', none: '#c62828' };
+const BRAND = '#d6001c';
+const BOX = { w: 230, h: 50, gapX: 70, gapY: 14 };
 
 interface ECharts {
   setOption: (option: unknown, notMerge?: boolean) => void;
@@ -39,7 +46,8 @@ function loadECharts() {
   return loading;
 }
 
-const short = (t: string, n = 34) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+const short = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 /** The ids of nodes open to a depth: the root and the level below it, to start with. */
 function openTo(node: TreeNode, depth: number, out = new Set<string>()): Set<string> {
@@ -58,13 +66,11 @@ function allIds(node: TreeNode, out = new Set<string>()): Set<string> {
   return out;
 }
 
-/** How many levels are open, so each gets room for its labels. */
 function visibleDepth(node: TreeNode, open: Set<string>): number {
   if (!node.children?.length || !open.has(node.id)) return 1;
   return 1 + Math.max(...node.children.map((c) => visibleDepth(c, open)));
 }
 
-/** How many rows the open tree needs, so the diagram grows instead of squeezing. */
 function visibleLeaves(node: TreeNode, open: Set<string>): number {
   if (!node.children?.length || !open.has(node.id)) return 1;
   return node.children.reduce((n, c) => n + visibleLeaves(c, open), 0);
@@ -72,14 +78,32 @@ function visibleLeaves(node: TreeNode, open: Set<string>): number {
 
 function toECharts(node: TreeNode, open: Set<string>): Record<string, unknown> {
   const kids = node.children ?? [];
-  const colour = COLOUR[node.status ?? 'todo'];
+  const closed = kids.length > 0 && !open.has(node.id);
+  const status = node.status ?? 'todo';
+  const marker = kids.length ? (closed ? ` ▸ ${kids.length}` : ' ▾') : '';
+  const fill = node.root ? BRAND : FILL[status];
+  const edge = node.root ? BRAND : EDGE[status];
   return {
     id: node.id,
-    name: short(node.name) + (kids.length && !open.has(node.id) ? `  (+${kids.length})` : ''),
+    name: node.name,
+    value: `{t|${esc(short(node.name, 30))}}\n{s|${esc(short(node.sub ?? '', 28))}${marker}}`,
     detail: node.detail ?? node.name,
-    status: node.status,
-    collapsed: kids.length > 0 && !open.has(node.id),
-    itemStyle: { color: kids.length && !open.has(node.id) ? colour : '#fff', borderColor: colour, borderWidth: 2 },
+    status: node.root ? undefined : node.status,
+    collapsed: closed,
+    // The box is the label, drawn as a card; the symbol under it is invisible but takes the clicks.
+    symbol: 'rect',
+    symbolSize: [BOX.w, BOX.h],
+    itemStyle: { color: 'rgba(0,0,0,0)', borderWidth: 0 },
+    label: {
+      backgroundColor: fill,
+      borderColor: edge,
+      borderWidth: closed ? 2.5 : 1.5,
+      borderRadius: 8,
+      shadowColor: 'rgba(0,0,0,0.14)',
+      shadowBlur: closed ? 6 : 2,
+      shadowOffsetY: closed ? 3 : 1,
+      rich: node.root ? { t: { color: '#fff' }, s: { color: '#ffe4e6' } } : undefined,
+    },
     children: kids.map((c) => toECharts(c, open)),
   };
 }
@@ -88,13 +112,13 @@ function List({ node }: { node: TreeNode }) {
   return (
     <li>
       {node.detail ?? node.name}
-      {node.status && <span className="intake-muted"> ({STATUS_TEXT[node.status]})</span>}
+      {node.status && !node.root && <span className="intake-muted"> ({STATUS_TEXT[node.status]})</span>}
       {node.children?.length ? <ul>{node.children.map((c) => <List key={c.id} node={c} />)}</ul> : null}
     </li>
   );
 }
 
-/** A tree diagram: click a dot to open or close its branch, drag to move, scroll or pinch to zoom. */
+/** A diagram of boxes: click a box to open or close what is inside it, drag to move, scroll or pinch to zoom. */
 export function Tree({ root, label, depth = 1 }: { root: TreeNode; label: string; depth?: number }) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<ECharts | null>(null);
@@ -103,9 +127,9 @@ export function Tree({ root, label, depth = 1 }: { root: TreeNode; label: string
   const [ready, setReady] = useState(false);
   const [list, setList] = useState(false);
   const [view, setView] = useState(0);
-  const rows = visibleLeaves(root, open);
-  const height = Math.min(Math.max(rows * 30 + 40, 260), 2400);
-  const width = visibleDepth(root, open) * 230 + 320; // wider than the page scrolls sideways
+  const levels = visibleDepth(root, open);
+  const height = Math.min(Math.max(visibleLeaves(root, open) * (BOX.h + BOX.gapY) + 40, 220), 4000);
+  const width = levels * (BOX.w + BOX.gapX) + 40; // wider than the page scrolls sideways
   const toggle = useRef<(id: string) => void>(() => undefined);
   toggle.current = (id) => setOpen((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
@@ -113,6 +137,14 @@ export function Tree({ root, label, depth = 1 }: { root: TreeNode; label: string
   const shape = useMemo(() => JSON.stringify([...allIds(root)].sort()), [root]);
   const content = JSON.stringify(root);
   useEffect(() => setOpen(openTo(root, depth)), [shape]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // When a box opens a new level, scroll across so its contents are in view.
+  const lastLevels = useRef(levels);
+  useEffect(() => {
+    const frame = box.current?.parentElement;
+    if (frame && levels > lastLevels.current) window.setTimeout(() => frame.scrollTo({ left: frame.scrollWidth, behavior: 'smooth' }), 350);
+    lastLevels.current = levels;
+  }, [levels]);
 
   useEffect(() => {
     let alive = true;
@@ -129,37 +161,53 @@ export function Tree({ root, label, depth = 1 }: { root: TreeNode; label: string
 
   useEffect(() => {
     if (!ready || !chart.current) return;
-    const text = getComputedStyle(document.body).color || '#1a1a1a';
-    const surface = getComputedStyle(box.current!.parentElement!).backgroundColor || '#fff';
     chart.current.resize();
     chart.current.setOption({
       tooltip: {
         trigger: 'item',
         confine: true,
-        formatter: (p: { data: { detail: string; status?: TreeStatus } }) => {
-          const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
-          return `<div style="max-width:22rem;white-space:normal">${esc(p.data.detail)}${p.data.status ? `<br/><b>${STATUS_TEXT[p.data.status]}</b>` : ''}</div>`;
-        },
+        formatter: (p: { data: { detail: string; status?: TreeStatus } }) =>
+          `<div style="max-width:24rem;white-space:normal">${esc(p.data.detail)}${p.data.status ? `<br/><b>${STATUS_TEXT[p.data.status]}</b>` : ''}</div>`,
       },
       series: [{
         type: 'tree',
         data: [toECharts(root, open)],
         orient: 'LR',
-        top: 20, bottom: 20, left: 170, right: 250,
-        symbol: 'circle', symbolSize: 12,
-        expandAndCollapse: false, // we open and close branches ourselves, so the diagram can grow to fit
+        top: BOX.h / 2 + 10, bottom: BOX.h / 2 + 10, left: BOX.w / 2 + 10, right: BOX.w / 2 + 10,
+        edgeShape: 'polyline',
+        edgeForkPosition: '50%',
+        expandAndCollapse: false, // branches open and close here, so the diagram can grow to fit
         roam: true,
         animationDuration: 250, animationDurationUpdate: 300,
-        lineStyle: { color: '#b8bcc4', width: 1.2, curveness: 0.5 },
-        label: { position: 'left', verticalAlign: 'middle', align: 'right', fontSize: 12, color: text, backgroundColor: surface, padding: [2, 4], borderRadius: 4 },
-        leaves: { label: { position: 'right', verticalAlign: 'middle', align: 'left' } },
-        emphasis: { focus: 'descendant' },
+        lineStyle: { color: '#a9aeb6', width: 1.5 },
+        label: {
+          show: true,
+          position: 'inside',
+          width: BOX.w - 24,
+          height: BOX.h - 14,
+          padding: [7, 12],
+          align: 'center',
+          verticalAlign: 'middle',
+          formatter: (p: { value: string }) => p.value,
+          rich: {
+            t: { fontSize: 12, fontWeight: 600, color: '#1d1f23', lineHeight: 18, align: 'center', width: BOX.w - 24 },
+            s: { fontSize: 11, color: '#4a4f57', lineHeight: 16, align: 'center', width: BOX.w - 24 },
+          },
+        },
+        leaves: { label: { position: 'inside' } },
+        emphasis: { disabled: true },
       }],
     }, true);
-  }, [ready, content, open, height, view]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ready, content, open, height, width, view]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <Stack>
+      <div className="intake-legend" aria-hidden="true">
+        {(Object.keys(STATUS_TEXT) as TreeStatus[]).map((s) => (
+          <span key={s}><i style={{ background: FILL[s], borderColor: EDGE[s] }} />{STATUS_TEXT[s]}</span>
+        ))}
+        <span>▸ click to open</span>
+      </div>
       {problem ? <p className="intake-muted">The diagram could not be drawn: {problem}</p> : (
         <>
           {!ready && <Spinner label="Drawing the diagram" showLabel />}
@@ -174,7 +222,7 @@ export function Tree({ root, label, depth = 1 }: { root: TreeNode; label: string
         <Button size="sm" onClick={() => setView((v) => v + 1)}>Reset the view</Button>
         <Button size="sm" onClick={() => setList(!list)}>{list ? 'Hide the list' : 'Show as a list'}</Button>
       </Cluster>
-      <p className="intake-muted">Click a dot to open or close it. A filled dot has more inside. Drag to move, scroll to zoom. Hover for the full text.</p>
+      <p className="intake-muted">Click a box to open or close it. Drag to move, scroll to zoom. Hover for the full text.</p>
       {list && <ul className="intake-tree-list"><List node={root} /></ul>}
     </Stack>
   );

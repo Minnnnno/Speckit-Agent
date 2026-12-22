@@ -111,9 +111,10 @@ export interface ProjectSettings {
   duration_weeks: number;
   sprint_weeks: number;
   start_date?: string;
+  velocity?: number | null;
 }
 
-export type AgentName = 'prototype' | 'api' | 'build' | 'sprint';
+export type AgentName = 'prototype' | 'api' | 'build' | 'sprint' | 'deploy';
 export interface BuildReport {
   summary: string;
   tests: Array<{ id: string; file: string | null; status: 'passed' | 'failed' | 'not run'; reason?: string }>;
@@ -135,6 +136,15 @@ export interface Agent {
   report?: BuildReport;
   notes?: string[];
   not_planned?: Array<{ id: string; reason: string }>;
+  deployment?: Deployment | null;
+  removal?: { status: 'running' | 'done' | 'error'; activity: Array<{ at: string; text: string }>; error: string | null } | null;
+}
+export interface Deployment {
+  target: 'docker' | 'azure' | 'aws';
+  url: string;
+  name: string;
+  region?: string;
+  notes?: string[];
 }
 export interface SystemApi {
   id: string;
@@ -148,7 +158,7 @@ export interface SystemApi {
 }
 export interface CardItem {
   id: string;
-  kind: 'issue' | 'api-request';
+  kind: 'issue' | 'api-request' | 'nfr';
   title: string;
   area: string;
   stories: string[];
@@ -207,12 +217,97 @@ export interface SessionState {
   api_index: { system_apis: SystemApi[]; no_api_needed?: Array<{ id: string; reason: string }> } | null;
   api_status: Record<string, string>;
   board: Board | null;
+  devops: DevopsLink | null;
+  category?: string;
+  edits: Array<{ at: string; by: string; text: string }>;
+}
+export interface DevopsLink {
+  org: string;
+  project: string;
+  url: string;
+  count: number;
+  pushed?: string;
+  plan?: number | null;
+  plan_url?: string;
+  why?: string;
+  wiki_url?: string;
+  repo_url?: string;
+  sync: { status: 'running' | 'done' | 'error'; by: string; started: string; finished?: string; activity: Array<{ at: string; text: string }>; error: string | null; parts: string[] } | null;
+}
+export interface DevopsMe {
+  connected: boolean;
+  how: 'token' | 'azure-cli' | null;
+  name?: string | null;
+  cli_allowed?: boolean;
+  /** Organisations the person can use. token: they saved a token for it; otherwise found through their sign-in. */
+  orgs: Array<{ name: string; token: boolean }>;
+}
+/** Where a project's work goes. create: make a new DevOps project with that name. */
+export interface DevopsChoiceValue {
+  org: string;
+  project: string;
+  create: boolean;
+}
+export interface DevopsProject {
+  name: string;
+  /** Uses the Software Factory Agile process, which the agents need. */
+  ready: boolean;
+}
+export interface LiveItem {
+  devops_id: number;
+  type: string;
+  title: string;
+  state: string;
+  assignee: string;
+  assignee_email: string;
+  iteration: string;
+  points: number | null;
+  closed: string | null;
+  changed: string;
+  changed_by: string;
+  url: string;
+}
+export interface TraceRow {
+  id: string;
+  type: 'FR' | 'NFR';
+  statement: string;
+  category?: string;
+  stories: string[];
+  work: string[];
+  work_done: string[];
+  tests: string[];
+  tests_passed: string[];
+  tests_failed: string[];
+  status: 'done' | 'in progress' | 'not started' | 'no work planned';
+  devops?: string;
+}
+export interface LiveSprint {
+  number: number;
+  start: string;
+  end: string;
+  goal: string;
+  state: 'planned' | 'active' | 'closed';
+  committed: number;
+  completed: number;
+  burndown: Array<{ day: string; ideal: number; left: number | null }>;
+}
+export interface Live {
+  linked: boolean;
+  sent: boolean;
+  items?: Record<string, LiveItem>;
+  members?: Array<{ id: string; name: string; email: string }>;
+  metrics?: { sprints: LiveSprint[]; velocity: number | null; points_left: number; points_total: number; sprints_left: number; sprints_needed: number | null; on_track: boolean | null };
+  trace?: TraceRow[];
+  graphs?: Record<string, string>;
+  read?: string;
 }
 export interface SessionItem {
   id: string;
   title: string;
   status: Status;
   created: string;
+  category?: string;
+  devops?: boolean;
   mode?: string;
   auto?: boolean;
   files?: string[];
@@ -256,7 +351,8 @@ export const api = {
   transcribe: (wav: Blob) => call<{ text: string }>('POST', '/api/transcribe', undefined, wav),
   create: () => call<SessionState>('POST', '/api/sessions', {}),
   get: (id: string) => call<SessionState>('GET', `/api/sessions/${id}`),
-  list: () => call<{ sessions: SessionItem[] }>('GET', '/api/sessions'),
+  list: (q: { page?: number; q?: string; category?: string } = {}) =>
+    call<{ sessions: SessionItem[]; total: number; page: number; pages: number; categories: string[] }>('GET', `/api/sessions?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))}`),
   upload: (id: string, file: File) => call<Doc>('POST', `/api/sessions/${id}/documents?name=${encodeURIComponent(file.name)}`, undefined, file),
   start: (id: string, description: string, auto: boolean, project: ProjectSettings) => change(id, 'start', { description, auto, project }),
   answer: (id: string, answer: string) => change(id, 'answer', { answer }),
@@ -264,13 +360,30 @@ export const api = {
   changeRequirements: (id: string, text: string) => change(id, 'change', { text }),
   upgrade: (id: string) => change(id, 'upgrade'),
   approve: (id: string, what: string) => change(id, 'approve', { what }),
-  runAgent: (id: string, name: AgentName, options: Record<string, string> = {}) => change(id, `agents/${name}/run`, options),
+  runAgent: (id: string, name: AgentName, options: Record<string, unknown> = {}) => change(id, `agents/${name}/run`, options),
   stopAgent: (id: string, name: AgentName) => change(id, `agents/${name}/stop`),
   apiStatus: (id: string, apiId: string, status: string) => change(id, 'api-status', { id: apiId, status }),
   project: (id: string, project: ProjectSettings) => change(id, 'project', project),
   board: (id: string, body: Record<string, unknown>) => change(id, 'board', body),
   share: (id: string, username: string) => change(id, 'share', { username }),
+  category: (id: string, category: string) => change(id, 'category', { category }),
+  edit: (id: string, body: { kind: 'story' | 'requirement'; item: Record<string, unknown>; remove?: boolean }) => change(id, 'edit', body),
+  runDeploy: (id: string, options: { target: string; credentials?: Record<string, string>; cost_ok?: boolean; reuse?: boolean }) => change(id, 'agents/deploy/run', options),
+  removeDeployment: (id: string, credentials?: Record<string, string>) => change(id, 'deploy/remove', { credentials }),
+  devopsMe: () => call<DevopsMe>('GET', '/api/devops'),
+  devopsProjects: (org: string) => call<{ projects: DevopsProject[] }>('GET', `/api/devops/projects?org=${encodeURIComponent(org)}`),
+  devopsConnect: (org: string, token: string) => call<DevopsMe>('POST', '/api/devops/connect', { org, token }),
+  devopsDisconnect: (org?: string) => call<DevopsMe>('POST', '/api/devops/disconnect', { org }),
+  live: (id: string, fresh = false) => call<Live>('GET', `/api/sessions/${id}/devops${fresh ? '?fresh=1' : ''}`),
+  link: (id: string, choice: DevopsChoiceValue) => change(id, 'devops/link', choice),
+  unlink: (id: string) => change(id, 'devops/unlink'),
+  push: (id: string, parts?: string[]) => change(id, 'devops/push', { parts }),
+  devopsItem: (id: string, key: string, changeTo: Record<string, unknown>) => call<Live>('POST', `/api/sessions/${id}/devops/item`, { key, change: changeTo }),
 };
+
+/** A Word or PowerPoint file of the parts chosen. */
+export const reportUrl = (id: string, sections: string[], level: 'summary' | 'detail', format: 'docx' | 'pptx') =>
+  `/api/sessions/${id}/report?${new URLSearchParams({ sections: sections.join(','), level, format })}`;
 
 /** A file in the folder the agents share. */
 export const projectFile = (id: string, path: string) => `/api/sessions/${id}/project/${path.split('/').map(encodeURIComponent).join('/')}`;

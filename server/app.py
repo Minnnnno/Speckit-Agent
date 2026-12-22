@@ -40,15 +40,22 @@ import agents
 import board
 import claude
 import contracts
+import devops
+import mirror
+import office
+import tracker
+from deploy import DeployError
+from devops import DevOpsError
 from auth import Accounts
 from claude import find_claude
 from pdf import pdf_to_images
-from requirements import check_requirements, epics_markdown, tests_markdown
+from requirements import check_requirements, edit, epics_markdown, stories_markdown, tests_markdown
 from speech import SpeechError, speech
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "engine" / "template"
 HOME = Path(os.environ.get("INTAKE_HOME", ROOT))  # where projects and accounts are kept
+mirror.restore(HOME)  # in the cloud: bring back the files saved before the container last stopped
 SESSIONS = HOME / "sessions"
 UI_DIST = ROOT / "ui" / "dist"
 HOST = os.environ.get("INTAKE_HOST", "127.0.0.1")
@@ -60,6 +67,8 @@ TURN_TIMEOUT = int(os.environ.get("INTAKE_TURN_TIMEOUT", "1200"))
 PUBLIC_URL = os.environ.get("INTAKE_PUBLIC_URL", "").rstrip("/")
 LOCAL_ONLY = HOST in ("127.0.0.1", "localhost") and not PUBLIC_URL
 accounts = Accounts(HOME / "data", code_needed=not LOCAL_ONLY)
+devops_link = tracker.Tracker(HOME / "data", LOCAL_ONLY)
+PAGE = 12  # projects on one page of the list
 REQUIREMENT_FILES = ("requirements.md", "requirements.json", "epics.md", "user-stories.md", "technical-stories.md", "test-plan.md")
 SPEC_TOOLS = "Read,Write,Edit,Glob,Grep,PowerShell,Skill,Bash(powershell:*),Bash(pwsh:*)"
 
@@ -242,7 +251,8 @@ class Session:
         }
         # Older intakes do not have these yet.
         for key, value in {"owner": None, "members": [], "project": board.clean_project({}), "version": 1 if self.data["outputs"] else 0,
-                           "approvals": {}, "agents": {}, "api_index": None, "api_status": {}, "board": None, "cost_base": 0.0}.items():
+                           "approvals": {}, "agents": {}, "api_index": None, "api_status": {}, "board": None, "cost_base": 0.0,
+                           "devops": None, "category": "", "edits": []}.items():
             self.data.setdefault(key, value)
         self.project = self.ws / "project"  # the folder the agents share
         self.procs: dict = {}
@@ -347,6 +357,11 @@ class Session:
             b = d["board"]
             d["board"] = {**b, "events": b["events"][-30:], "metrics": board.metrics(b), "statuses": board.STATUSES,
                           "sprints": [{**x, "burndown": board.burndown(b, x["number"])} for x in b["sprints"]]}
+        if d["devops"]:
+            x = d["devops"]
+            d["devops"] = {**{k: v for k, v in x.items() if k not in ("ids", "sent")}, "count": len(x.get("ids") or {}),
+                           "sync": {**x["sync"], "activity": x["sync"]["activity"][-8:]} if x.get("sync") else None}
+        d["edits"] = d["edits"][-20:]
         d["activity"] = list(d["activity"][-40:])
         d["stage_label"] = STAGE_LABEL.get(d.get("stage") or "", "")
         d["stages"] = [{"id": st, "label": STAGE_LABEL[st]} for st in self.stages]
@@ -479,7 +494,31 @@ class Session:
         cid = self.data["decisions"][-1]["id"]
         self.run_turn(f"/speckit-intake-outputs-generate The person asked for a change. It is answer {cid} in clarifications.md, and it wins over "
                       "earlier answers where they differ. First update spec.md to match. Then update all the output files. Keep the ID and wording "
-                      "of everything that does not change. Never reuse the ID of something you remove.", label=f"Change: {text}")
+                      "of everything that does not change. Never reuse the ID of something you remove. People may have edited "
+                      "requirements.json in the app since spec.md was written: keep their edits unless this change says otherwise.", label=f"Change: {text}")
+
+    def edit(self, body: dict, by: str):
+        """A person changed one user story or requirement in the app. The files are written again by code, not by Claude.
+        As with any change, the approval no longer counts and later work is marked out of date."""
+        if self.data["status"] != "done" or not (self.data["outputs"].get("parsed") or {}).get("epics"):
+            raise ValueError("Wait until the requirements are finished.")
+        if self.data["agents"].get("sprint", {}).get("status") == "running" or self.data["agents"].get("build", {}).get("status") == "running":
+            raise ValueError("Wait for the agents that are working to finish.")
+        new, what = edit(self.data["outputs"]["parsed"], body, by, datetime.now().date().isoformat())
+        intake = self.ws / self.data["feature_dir"] / "intake"
+        out = self.data["outputs"]
+        out["requirements.json"] = json.dumps(new, indent=2, ensure_ascii=False)
+        (intake / "requirements.json").write_text(out["requirements.json"], encoding="utf-8")
+        out["parsed"] = new
+        self._embed_json(intake / "requirements.md", out)
+        out["user-stories.md"] = stories_markdown(new)
+        for name, text in (("user-stories.md", out["user-stories.md"]), ("epics.md", epics_markdown(new)), ("test-plan.md", tests_markdown(new))):
+            (intake / name).write_text(text, encoding="utf-8")
+        out["check"] = check_requirements(new, {d["name"] for d in self.data["documents"]}, self.data["decisions"])
+        self.data["version"] += 1
+        self._publish(intake)
+        self.data["edits"].append({"at": now(), "by": by, "text": what})
+        self.save()
 
     def upgrade(self):
         """Add epics and a test plan to an intake made before the app had them."""
@@ -706,6 +745,7 @@ STATIC = {
     "/api-docs.js": "api-docs.js",
     "/swagger-ui.css": "swagger-ui.css",
     "/swagger-ui-bundle.js": "swagger-ui-bundle.js",
+    "/echarts.min.js": "echarts.min.js",
 }
 API_DOCS_POLICY = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'"
 # Prototypes are written by Claude, so they run apart from the app: no sign-in, no requests to the app or other sites.
@@ -789,26 +829,57 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/people":
             return self.send_json({"people": accounts.people()})
         if path == "/api/sessions":
-            return self.send_json({"sessions": self.list_sessions()})
-        m = re.fullmatch(r"/api/sessions/([\w-]+)(/.*)?", path)
-        s = self.session(m.group(1)) if m else None
-        if not s:
-            return self.fail("Not found", 404)
-        return self.get_session(s, m.group(2) or "")
+            return self.send_json(self.list_sessions(parse_qs(u.query)))
+        try:
+            if path == "/api/devops":
+                return self.send_json(devops_link.me(self.user))
+            if path == "/api/devops/projects":
+                try:
+                    return self.send_json({"projects": devops_link.projects(self.user, parse_qs(u.query).get("org", [""])[0])})
+                except DevOpsError as e:
+                    return self.fail(str(e), 400)
+            m = re.fullmatch(r"/api/sessions/([\w-]+)(/.*)?", path)
+            s = self.session(m.group(1)) if m else None
+            if not s:
+                return self.fail("Not found", 404)
+            if m.group(2) == "/devops":
+                return self.send_json(devops_link.live(s, self.user, fresh="fresh" in u.query))
+            if m.group(2) == "/report":
+                return self.report(s, parse_qs(u.query))
+            return self.get_session(s, m.group(2) or "")
+        except DevOpsError as e:
+            return self.fail(str(e), 502)
 
-    def list_sessions(self) -> list[dict]:
-        items = []
+    def list_sessions(self, query: dict) -> dict:
+        """One page of the projects this person can see, newest first, with a search and a category."""
+        text = (query.get("q") or [""])[0].strip().lower()[:80]
+        category = (query.get("category") or [""])[0]
+        try:
+            page = max(1, int((query.get("page") or ["1"])[0]))
+        except ValueError:
+            page = 1
+        items, categories = [], set()
         for f in sorted(SESSIONS.glob("*/state.json"), reverse=True):
             s = Session.get(f.parent.name)
             if not s or not s.visible_to(self.user):
                 continue
             d = s.data
-            item = {k: d.get(k) for k in ("id", "title", "created", "status", "stage", "mode", "auto")}
-            items.append({**item, "files": [x["name"] for x in d["documents"]],
-                          "answers": sum(a.get("state", "closed") == "closed" for a in d["decisions"])})
-            if len(items) == 30:
-                break
-        return items
+            if d.get("category"):
+                categories.add(d["category"])
+            if category and d.get("category") != category or text and text not in (d.get("title") or "").lower():
+                continue
+            items.append(s)
+        pages = max(1, -(-len(items) // PAGE))
+        page = min(page, pages)
+
+        def row(s):
+            d = s.data
+            item = {k: d.get(k) for k in ("id", "title", "created", "status", "stage", "mode", "auto", "category")}
+            return {**item, "files": [x["name"] for x in d["documents"]], "devops": bool(d.get("devops")),
+                    "answers": sum(a.get("state", "closed") == "closed" for a in d["decisions"])}
+
+        return {"sessions": [row(s) for s in items[(page - 1) * PAGE:page * PAGE]], "total": len(items), "page": page, "pages": pages,
+                "categories": sorted(categories, key=str.lower)}
 
     def get_session(self, s: Session, rest: str):
         if not rest:
@@ -840,6 +911,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.code_zip(s)
         return self.fail("Not found", 404)
 
+    def report(self, s: Session, query: dict):
+        """A Word or PowerPoint file of the parts the person chose, as a summary or in full."""
+        if not (s.data.get("outputs") or {}).get("parsed"):
+            return self.fail("The requirements are not ready yet.", 404)
+        live = None
+        if s.data.get("devops") and devops_link.creds.can(self.user, s.data["devops"]["org"]):
+            try:
+                live = devops_link.live(s, self.user)
+            except DevOpsError:
+                live = None  # the file is still useful without the DevOps progress
+        try:
+            body, name = office.make(s.data, (query.get("sections") or [""])[0].split(","), (query.get("level") or ["summary"])[0] == "detail",
+                                     (query.get("format") or ["docx"])[0], live if live and live.get("sent") else None)
+        except ValueError as e:
+            return self.fail(str(e))
+        ctype = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                 "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}[name.rsplit(".", 1)[1]]
+        return self.send_file(body, ctype, download=name)
+
     def contract(self, s: Session, name: str) -> dict | None:
         f = agents.project_file(s, f"api/{name}")
         return agents.read_json(f) if f else None
@@ -867,7 +957,7 @@ class Handler(BaseHTTPRequestHandler):
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             for at, dirs, files in os.walk(folder):
                 dirs[:] = [d for d in dirs if d not in skip]
-                for name in files:
+                for name in (n for n in files if n == ".env.example" or not n.startswith(".env")):  # settings can hold passwords
                     f = Path(at) / name
                     z.write(f, f.relative_to(folder).as_posix())
         return self.send_file(out.getvalue(), "application/zip", download="code.zip")
@@ -907,6 +997,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"people": accounts.people()}, 201)
             if u.path == "/api/sessions":
                 return self.send_json(Session.create(self.user, self.read_json().get("title", "")).public(), 201)
+            if u.path.startswith("/api/devops/"):
+                return self.devops_settings(u.path, self.read_json())
             m = re.fullmatch(r"/api/sessions/([\w-]+)(/.+)", u.path)
             s = self.session(m.group(1)) if m else None
             if not s:
@@ -916,14 +1008,34 @@ class Handler(BaseHTTPRequestHandler):
                 return self.mock(s, m.group(2))
             if m.group(2) == "/documents":
                 return self.add_document(s, unquote((parse_qs(u.query).get("name") or [""])[0]))
+            if m.group(2) == "/devops/item":
+                body = self.read_json()
+                return self.send_json(devops_link.change(s, self.user, str(body.get("key")), body.get("change") or {}))
             if not self.change_session(s, m.group(2), self.read_json()):
                 return self.fail("Not found", 404)
             return self.send_json(s.public())
-        except (ValueError, SpeechError) as e:
+        except (ValueError, SpeechError, DevOpsError, DeployError) as e:
             return self.fail(str(e))
         except Exception as e:  # noqa: BLE001
             sys.stderr.write(f"{type(e).__name__}: {e}\n")
             return self.fail("Something went wrong. The window where the app runs shows the details.", 500)
+
+    def send_to_devops(self, s: Session):
+        """When the project is in DevOps, a change in the app goes there too. If it cannot, the DevOps page says so."""
+        if s.data.get("devops") and devops_link.creds.can(self.user, s.data["devops"]["org"]):
+            try:
+                devops_link.push(s, self.user, ("items",))
+            except DevOpsError:
+                pass
+
+    def devops_settings(self, path: str, body: dict):
+        """Each person's own DevOps organisations. Their DevOps permissions decide what they can do there."""
+        if path == "/api/devops/connect":
+            return self.send_json(devops_link.connect(self.user, body.get("org"), body.get("token")))
+        if path == "/api/devops/disconnect":
+            devops_link.creds.disconnect(self.user, body.get("org") or None)
+            return self.send_json(devops_link.me(self.user))
+        return self.fail("Not found", 404)
 
     def sign(self, path: str):
         if path == "/api/sign-out":
@@ -947,6 +1059,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def change_session(self, s: Session, action: str, body: dict) -> bool:
         """Returns False if there is no such action."""
+        if action == "/deploy/remove":
+            agents.remove_deployment(s, body)
+            return True
         m = re.fullmatch(r"/agents/(\w+)/(run|stop)", action)
         if m and m.group(1) in agents.NAMES:
             if m.group(2) == "run":
@@ -967,6 +1082,21 @@ class Handler(BaseHTTPRequestHandler):
                 s.upgrade()
             elif action == "/approve":
                 agents.approve(s, body.get("what"), self.user)
+                if body.get("what") == "requirements":
+                    self.send_to_devops(s)  # approved requirements go to DevOps straight away
+            elif action == "/edit":
+                s.edit(body, self.user)
+                self.send_to_devops(s)
+            elif action == "/category":
+                s.data["category"] = " ".join(str(body.get("category") or "").split())[:40]
+                s.save()
+            elif action == "/devops/link":
+                devops_link.link(s, self.user, str(body.get("org") or ""), str(body.get("project") or ""), bool(body.get("create")))
+            elif action == "/devops/unlink":
+                devops_link.unlink(s)
+            elif action == "/devops/push":
+                parts = tuple(p for p in body.get("parts") or ("items", "tests", "sprints") if p in ("items", "tests", "sprints", "files"))
+                devops_link.push(s, self.user, parts or ("items",))
             elif action == "/api-status":
                 agents.set_api_status(s, body.get("id"), body.get("status"))
             elif action == "/project":
@@ -1004,6 +1134,26 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def after_agent(s: Session, name: str, by: str):
+    """A new sprint plan, or new code, goes to DevOps when the project is linked."""
+    if s.data.get("devops") and name in ("sprint", "build"):
+        try:
+            devops_link.push(s, by, ("items", "sprints") if name == "sprint" else ("items", "files"))
+        except DevOpsError:
+            pass
+
+
+def devops_mcp(s: Session, by: str):
+    """Microsoft's Azure DevOps MCP server for the sprint agent, with the sign-in of the person who ran it."""
+    d, node = s.data.get("devops"), agents.find_node()
+    if not d or not node or not devops_link.creds.can(by, d["org"]):
+        return None
+    try:
+        return devops.mcp_config(d["org"], d["project"], s.dir, node, devops_link.creds.header(by, d["org"]))
+    except DevOpsError:
+        return None
+
+
 class Server(ThreadingHTTPServer):
     # On Windows, address reuse lets a second copy share the port, and either copy may then answer.
     allow_reuse_address = os.name != "nt"
@@ -1012,6 +1162,8 @@ class Server(ThreadingHTTPServer):
 def main():
     if not TEMPLATE.exists():
         sys.exit("engine/template is missing. Run setup.ps1 first.")
+    if share := mirror.start(HOME):
+        print("Files are saved to", share)
     SESSIONS.mkdir(parents=True, exist_ok=True)
     try:
         srv = Server((HOST, PORT), Handler)
@@ -1024,6 +1176,8 @@ def main():
         print("Warning:", e)
     if accounts.code:
         print("Setup code for the first account:", accounts.code)
+    agents.AFTER.append(after_agent)
+    agents.DEVOPS_MCP = devops_mcp
     speech.start()
     print("Dictation:", f"whisper.cpp with {speech.model.name}" if speech.available else "off. Run setup.ps1 to add it.")
     try:

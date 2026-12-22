@@ -14,6 +14,7 @@ import agents  # noqa: E402
 import app  # noqa: E402
 import board  # noqa: E402
 import contracts  # noqa: E402
+import screens  # noqa: E402
 from auth import Accounts  # noqa: E402
 from requirements import check_epics, check_tests  # noqa: E402
 
@@ -23,7 +24,7 @@ REQS = {
     "requirements": [{"id": "FR-001", "type": "functional", "priority": "must"}, {"id": "NFR-001", "type": "non-functional", "priority": "must"}],
     "user_stories": [{"id": "US-1", "epic": "EPIC-1", "title": "Book", "priority": "P1", "acceptance_criteria": ["a", "b"], "requirements": ["FR-001"]}],
     "technical_stories": [{"id": "TS-1", "title": "Data", "estimate": "S", "user_stories": ["US-1"], "depends_on": []},
-                          {"id": "TS-2", "title": "Screen", "estimate": "L", "user_stories": ["US-1"], "depends_on": ["TS-1"]}],
+                          {"id": "TS-2", "title": "Screen", "estimate": "L", "user_stories": ["US-1"], "depends_on": ["TS-1"], "requirements": ["NFR-001"]}],
     "test_plan": [{"id": "TEST-001", "story": "US-1", "criterion": 1, "requirements": ["FR-001"]}, {"id": "TEST-002", "story": "US-1", "criterion": 2, "requirements": []}],
     "open_questions": [],
 }
@@ -234,6 +235,57 @@ class AppTest(unittest.TestCase):
                 return state
             threading.Event().wait(0.05)
         self.fail("The agent did not finish")
+
+
+CANVAS = """# Room booking
+
+Each section links to a screen in the same offline prototype.
+
+## SCR-US-1 — Book
+
+[Open screen](site/index.html#SCR-US-1) · Checklist · Student preview
+
+- Stories · US-1
+- Requirements · FR-001
+- Primary action · Continue → [SCR-US-1](site/index.html#SCR-US-1)
+
+- US-1 criterion 1 · a (TEST-001)
+
+**Content**
+
+- a
+
+---
+
+| FR-002 · Other | must | decided | No direct mapping | None |
+"""
+
+
+class ScreensTest(unittest.TestCase):
+    NOTES = {"screens": {"SCR-US-1": {"shows": "Rooms", "actions": "Book a room", "next": "None"}}, "not_shown": {"FR-002": "Not decided"}}
+    REQUIREMENTS = [{"id": "FR-001", "type": "functional"}, {"id": "FR-002", "type": "functional"}, {"id": "NFR-001", "type": "non-functional"}]
+
+    def test_the_plan_loses_the_canvas_agents_own_pages(self):
+        text = screens.clean(CANVAS)
+        for gone in ("site/index.html", "Checklist", "**Content**", "Primary action"):
+            self.assertNotIn(gone, text)
+        self.assertIn("criterion 1 · a (TEST-001)", text)
+        self.assertIn("FR-002 · Other", text)
+
+    def test_a_question_about_a_story_becomes_one_about_its_requirements(self):
+        given = {**REQS, "open_questions": [{"id": "Q-1", "question": "?", "blocks": ["NFR-001", "US-1", "gone"]}]}
+        self.assertEqual(screens.for_canvas(given)["open_questions"][0]["blocks"], ["NFR-001", "FR-001"])
+        self.assertEqual(given["open_questions"][0]["blocks"], ["NFR-001", "US-1", "gone"])
+
+    def test_notes_are_checked_and_merged(self):
+        text, code = screens.clean(CANVAS), '<div data-screen="SCR-US-1">'
+        self.assertEqual(screens.check(text, self.NOTES, code, self.REQUIREMENTS), [])
+        self.assertIn("SCR-US-1 — Book\n\n- Shows · Rooms\n- What people can do · Book a room", screens.merge(text, self.NOTES))
+        self.assertIn("## Not shown\n\n- FR-002: Not decided", screens.merge(text, self.NOTES))
+        problems = " ".join(screens.check(text, {"screens": {}}, '<div data-screen="SCR-US-10">', self.REQUIREMENTS))
+        for expected in ("SCR-US-1 needs shows, actions, next", "SCR-US-1 is not in the prototype", "no screen: FR-002"):
+            self.assertIn(expected, problems)
+        self.assertIn("missing", screens.check(text, None, code, self.REQUIREMENTS)[0])
 
 
 if __name__ == "__main__":

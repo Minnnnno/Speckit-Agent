@@ -17,6 +17,9 @@ import {
   Footer,
   Icon,
   PageHeader,
+  Pagination,
+  SearchField,
+  SelectField,
   Radio,
   Row,
   RowList,
@@ -28,7 +31,8 @@ import {
   ThemeProvider,
   type HeaderBanner,
 } from '@sit-canvas/react';
-import { api, SignedOut, type Me, type Question, type SessionItem, type SessionState } from './api';
+import { api, SignedOut, type DevopsChoiceValue, type DevopsMe, type Me, type Question, type SessionItem, type SessionState } from './api';
+import { DevopsChoice } from './DevOps';
 import { People, SignIn } from './Account';
 import { Dictate } from './Dictate';
 import { Markdown } from './Markdown';
@@ -173,9 +177,21 @@ function Main({ me, shell }: { me: Me; shell: (content: ReactNode, nav?: ReactNo
 
 function Home({ onNew }: { onNew: () => void }) {
   const [items, setItems] = useState<SessionItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [q, setQ] = useState('');
+  const [category, setCategory] = useState('');
+  const [categories, setCategories] = useState<string[]>([]);
   useEffect(() => {
-    api.list().then((r) => setItems(r.sessions), () => setItems([]));
-  }, []);
+    api.list({ page, q, category }).then((r) => {
+      setItems(r.sessions);
+      setPages(r.pages);
+      setTotal(r.total);
+      setCategories(r.categories);
+      if (r.page !== page) setPage(r.page);
+    }, () => setItems([]));
+  }, [page, q, category]);
   return (
     <Stack>
       <PageHeader
@@ -188,11 +204,22 @@ function Home({ onNew }: { onNew: () => void }) {
         }
       />
       <Card>
-        <CardHead title="Recent projects" />
+        <CardHead title="Projects" actions={<span className="intake-muted">{total} {total === 1 ? 'project' : 'projects'}</span>} />
+        <CardBody>
+          <div className="intake-pager">
+            <SearchField label="Search projects by title" placeholder="Search by title" onSearch={(v) => { setQ(v); setPage(1); }} />
+            {categories.length > 0 && (
+              <SelectField label="Category" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
+                <option value="">All categories</option>
+                {categories.map((c) => <option key={c}>{c}</option>)}
+              </SelectField>
+            )}
+          </div>
+        </CardBody>
         {items.length === 0 ? (
           <CardBody>
-            <EmptyState title="No projects yet" level={3}>
-              Your projects, and those shared with you, appear here.
+            <EmptyState title={q || category ? 'No project matches' : 'No projects yet'} level={3}>
+              {q || category ? 'Try another search or category.' : 'Your projects, and those shared with you, appear here.'}
             </EmptyState>
           </CardBody>
         ) : (
@@ -202,11 +229,12 @@ function Home({ onNew }: { onNew: () => void }) {
                 key={s.id}
                 title={<a className="sit-link" href={`/s/${s.id}`}>{s.title || 'Untitled intake'}</a>}
                 meta={[new Date(s.created).toLocaleString('en-SG', { dateStyle: 'medium', timeStyle: 'short' }), ...(s.status === 'new' ? [] : madeFrom(s))].join(' · ')}
-                action={<Cluster><StatusBadge status={s.status} /></Cluster>}
+                action={<Cluster>{s.category && <Badge>{s.category}</Badge>}{s.devops && <Badge tone="info">DevOps</Badge>}<StatusBadge status={s.status} /></Cluster>}
               />
             ))}
           </RowList>
         )}
+        {pages > 1 && <CardBody><Pagination page={page} pageCount={pages} onPageChange={setPage} label="Pages of projects" /></CardBody>}
       </Card>
     </Stack>
   );
@@ -238,6 +266,14 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
   const [problem, setProblem] = useState<string | null>(null);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const summary = useRef<HTMLDivElement>(null);
+  const [mine, setMine] = useState<DevopsMe | null>(null);
+  const [choice, setChoice] = useState<DevopsChoiceValue>({ org: '', project: '', create: false });
+  useEffect(() => {
+    api.devopsMe().then((m) => {
+      setMine(m);
+      if (m.orgs.length === 1) setChoice({ org: m.orgs[0].name, project: '', create: false });
+    }, () => setMine(null));
+  }, []);
 
   const upload = async (files: File[]) => {
     setProblem(null);
@@ -261,8 +297,17 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
       requestAnimationFrame(() => summary.current?.focus());
       return;
     }
+    if (choice.org && !choice.project.trim()) {
+      setProblem(choice.create ? 'Enter a name for the new DevOps project, or choose "Decide later".' : 'Choose the DevOps project, or choose "Decide later".');
+      requestAnimationFrame(() => summary.current?.focus());
+      return;
+    }
     setBusy(true);
     try {
+      if (choice.org && !state.devops) {
+        setUploadNote(choice.create ? `Making ${choice.project.trim()} in ${choice.org}. This takes up to a minute.` : null);
+        await api.link(state.id, choice);
+      }
       onChange(await api.start(state.id, text, auto, project));
     } catch (e) {
       setProblem((e as Error).message);
@@ -285,6 +330,16 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
         )}
         <Fieldset legend="How long is the project?">
           <ProjectFields project={state.project} />
+        </Fieldset>
+        <Fieldset legend="Where does the work go in Azure DevOps?">
+          {state.devops ? (
+            <p>{state.devops.org} / {state.devops.project}</p>
+          ) : mine ? (
+            <DevopsChoice mine={mine} onMine={setMine} value={choice} onValue={setChoice} later />
+          ) : (
+            <Spinner label="Loading your DevOps organisations" showLabel />
+          )}
+          <p className="intake-muted">The epics, user stories, requirements, tasks, tests and sprints are created there once the requirements are approved.</p>
         </Fieldset>
         <TextAreaField
           id="f-desc"

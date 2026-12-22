@@ -5,13 +5,20 @@ The agents never call each other. They share one folder per project, `sessions/<
 ```
 Requirements agent ──▶ requirements.json, epics.md, user-stories.md, technical-stories.md, test-plan.md
         │ approve
+        ├──▶ Canvas agent ──▶ prototype/screen-plan.md
+        │          ▼
         ├──▶ Prototype agent ──▶ prototype/screens.md, prototype/site/
         │          │ (optional, and better done first)
         ├──▶ API agent ──▶ api/experience.openapi.json, api/systems/*.openapi.json, api/apis.json, api/api-requests.md
         │          │ approve
         ├──────────┴──▶ Production agent ──▶ build/ (code, tests, SECURITY.md, build-report.json)
         │
+        │          └──▶ Deploy agent ──▶ deploy/ (Dockerfile, deploy.json), then the app runs it on Docker, Azure or AWS
+        │
         └──▶ Sprint agent ──▶ sprints/plan.json, then the app makes sprint-plan.md, velocity.md and sprint reports
+
+After the requirements, sprint and production agents, the app sends the changes to Azure DevOps.
+The sprint agent can read the DevOps board, read-only, through Microsoft's Azure DevOps MCP server.
 ```
 
 | Agent | Instructions | Checks by the server |
@@ -20,9 +27,21 @@ Requirements agent ──▶ requirements.json, epics.md, user-stories.md, techn
 | Prototype | `agents/prototype.md` | Types, build, and every must-have functional requirement named in `screens.md` |
 | API | `agents/api.md` | `server/contracts.py` |
 | Production | `agents/build.md` | Every test in scope is in the report, and its file exists |
+| Deploy | `agents/deploy.md` | `server/deploy.py`: the files exist, then a real `docker build` |
 | Sprint | `agents/sprint.md` | `server/board.py`: each item planned once, and dependencies in order |
 
 If a check fails, the agent is sent back to fix it, up to twice. To change how an agent works, edit its file in `agents/`. The change applies to the next run.
+
+## Canvas agent and prototype agent
+
+The Canvas agent is a separate program, `canvas-agent.cjs`. It uses no AI and gives the same result for the same requirements. When it is installed, each prototype run starts with it:
+
+1. The app runs it on a copy of `requirements.json` in a temporary folder. It gives every user story a screen ID, such as `SCR-US-1`, with its requirements, tests and open questions.
+2. The app takes out the lines about the Canvas agent's own pages, and saves the rest as `prototype/screen-plan.md`.
+3. The prototype agent designs the screens, and describes them in `prototype/screen-notes.json`.
+4. The app checks that every planned screen is in the prototype, then writes `prototype/screens.md` from the plan and the notes.
+
+If the Canvas agent is missing or fails, the prototype agent writes `screens.md` itself. A failure shows in the step's activity. `server/screens.py` has the code.
 
 ## API layers
 

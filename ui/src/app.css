@@ -37,3 +37,13 @@ kbd { font-family: var(--sit-font-mono); font-size: var(--sit-text-sm); border: 
 [aria-current="page"] > .intake-step { border-color: currentColor; }
 /* On a narrow screen there is no room, so sign out from the account menu. */
 @media (max-width: 44rem) { .intake-sign-out { display: none; } }
+.intake-points { min-width: 5rem; }
+.intake-pick { display: grid; gap: var(--sit-space-1); }
+.intake-pick__stories { display: grid; gap: var(--sit-space-1); padding-left: var(--sit-space-6); }
+.intake-pager { display: flex; flex-wrap: wrap; gap: var(--sit-space-3); align-items: end; }
+.intake-item { min-width: 14rem; }
+.intake-cell { width: 8.5rem; }
+.intake-cell--points { width: 4.5rem; }
+.intake-tree { width: 100%; overflow-x: auto; border: 1px solid var(--sit-border, #d0d4da); border-radius: var(--sit-radius-md, 8px); background: var(--sit-surface, #fff); cursor: grab; }
+.intake-tree-list { margin: 0; padding-left: var(--sit-space-5, 1.25rem); }
+.intake-tree-list ul { padding-left: var(--sit-space-5, 1.25rem); }

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Alert, Badge, Button, Card, CardBody, CardHead, Cluster, LinkButton, Row, RowList, SelectField, Spinner, Stack, Table } from '@sit-canvas/react';
+import { Alert, Badge, Button, Card, CardBody, CardHead, Checkbox, Cluster, Fieldset, LinkButton, Radio, Row, RowList, SelectField, Spinner, Stack, Table, TextField } from '@sit-canvas/react';
 import { api, projectFile, type Agent, type AgentName, type Me, type SessionState } from './api';
 
 export interface PanelProps {
@@ -40,13 +40,15 @@ export function AgentBadge({ agent }: { agent: Agent }) {
 }
 
 /** The same controls for every agent: what it does, run, stop, progress, problems and approval. */
-export function AgentPanel({ state, onChange, name, title, lead, runLabel, options, optionsForm, approval, children }: PanelProps & {
+export function AgentPanel({ state, onChange, name, title, lead, runLabel, options, optionsForm, runDisabled, afterRun, approval, children }: PanelProps & {
   name: AgentName;
   title: string;
   lead: string;
   runLabel: string;
-  options?: Record<string, string>;
+  options?: Record<string, unknown>;
   optionsForm?: ReactNode;
+  runDisabled?: boolean;
+  afterRun?: () => void;
   approval?: string;
   children?: ReactNode;
 }) {
@@ -84,7 +86,7 @@ export function AgentPanel({ state, onChange, name, title, lead, runLabel, optio
               <>
                 {optionsForm}
                 <Cluster>
-                  <Button variant={done && !agent.out_of_date.length ? 'secondary' : 'primary'} disabled={busy} onClick={() => void run(() => api.runAgent(state.id, name, options))}>
+                  <Button variant={done && !agent.out_of_date.length ? 'secondary' : 'primary'} disabled={busy || runDisabled} onClick={() => void run(() => api.runAgent(state.id, name, options)).then((ok) => ok && afterRun?.())}>
                     {agent.status === 'not started' ? runLabel : 'Run the agent again'}
                   </Button>
                   {approval && done && !agent.approved && !agent.out_of_date.length && (
@@ -120,15 +122,37 @@ export function Files({ state, files }: { state: SessionState; files: Array<[pat
 
 export function Prototype({ state, onChange }: PanelProps) {
   const url = `/preview/${state.id}/${state.agents.prototype.token}/`;
+  const d = state.outputs?.parsed;
+  const last = (state.agents.prototype.options as { screens?: string[] } | undefined)?.screens;
+  const [chosen, setChosen] = useState<string[]>(() => last ?? d?.user_stories.map((u) => u.id) ?? []);
+  const flip = (ids: string[], on: boolean) => setChosen((c) => (on ? [...new Set([...c, ...ids])] : c.filter((x) => !ids.includes(x))));
   return (
     <AgentPanel
       state={state}
       onChange={onChange}
       name="prototype"
       title="Clickable prototype"
-      lead="Screens made with SIT Canvas and example data, so people can try the idea before it is built. The functional requirements decide what is shown."
+      lead="Screens made with SIT Canvas and example data, so people can try the idea before it is built. The functional requirements decide what is shown. Choose which stories get a screen: fewer screens cost less and are quicker."
       runLabel="Make the prototype"
       approval="Approve the prototype"
+      options={{ screens: chosen }}
+      runDisabled={!chosen.length}
+      optionsForm={d?.epics && (
+        <Fieldset legend={`Screens to make (${chosen.length} of ${d.user_stories.length})`}>
+          {d.epics.map((e) => {
+            const ids = d.user_stories.filter((u) => u.epic === e.id).map((u) => u.id);
+            return (
+              <div key={e.id} className="intake-pick">
+                <Checkbox label={<strong>{e.id}: {e.name}</strong>} checked={ids.every((i) => chosen.includes(i))} onChange={(ev) => flip(ids, ev.target.checked)} />
+                <div className="intake-pick__stories">
+                  {d.user_stories.filter((u) => u.epic === e.id).map((u) => <Checkbox key={u.id} label={`${u.id}: ${u.title}`} checked={chosen.includes(u.id)} onChange={(ev) => flip([u.id], ev.target.checked)} />)}
+                </div>
+              </div>
+            );
+          })}
+          {!chosen.length && <p className="intake-muted">Choose at least one story.</p>}
+        </Fieldset>
+      )}
     >
       <Card>
         <CardHead title="Try it" level={3} actions={<LinkButton size="sm" href={url} target="_blank" rel="noreferrer">Open in a new tab</LinkButton>} />
@@ -269,5 +293,108 @@ export function Build({ state, onChange, stacks }: PanelProps & { stacks: Me['st
       )}
       <Files state={state} files={[['build/README.md', 'How to run it'], ['build/SECURITY.md', 'What is in place, and what the vendor should test']]} />
     </AgentPanel>
+  );
+}
+
+/* ---------------------------------------------------------------- deploy */
+
+const TARGETS = [
+  { id: 'docker', label: 'Docker Desktop on this computer', help: 'Free. Only people on this computer can open it.' },
+  { id: 'azure', label: 'Azure Container Apps', help: 'Anyone with the address can open it. Costs a little in your Azure subscription while it runs.' },
+  { id: 'aws', label: 'AWS App Runner', help: 'Anyone with the address can open it. Costs a little in your AWS account while it runs. Needs Docker and the AWS CLI on this computer.' },
+] as const;
+const FIELDS: Record<string, Array<[string, string, boolean, string?]>> = {
+  azure: [['tenant_id', 'Tenant ID', false], ['client_id', 'Client ID of the service principal', false], ['client_secret', 'Client secret', true],
+    ['subscription_id', 'Subscription ID', false], ['region', 'Region', false, 'For example southeastasia']],
+  aws: [['access_key_id', 'Access key ID', false], ['secret_access_key', 'Secret access key', true], ['region', 'Region', false, 'For example ap-southeast-1']],
+  docker: [],
+};
+
+function Credentials({ target, values, onChange }: { target: string; values: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
+  if (!FIELDS[target].length) return null;
+  return (
+    <Fieldset legend={target === 'azure' ? 'Azure service principal' : 'AWS access key'}>
+      <p className="intake-muted">Used for this deployment only. The app does not save them, and takes them out of every message. Use an account made for sandboxes, with as few rights as it needs.</p>
+      <div className="sit-formgrid">
+        {FIELDS[target].map(([key, text, secret, help]) => (
+          <TextField key={key} label={text} help={help} type={secret ? 'password' : 'text'} autoComplete="off" value={values[key] ?? ''} onChange={(e) => onChange({ ...values, [key]: e.target.value })} required />
+        ))}
+      </div>
+    </Fieldset>
+  );
+}
+
+export function Deploy({ state, onChange }: PanelProps) {
+  const agent = state.agents.deploy;
+  const last = agent.options?.target as string | undefined;
+  const [target, setTarget] = useState<string>(last ?? 'docker');
+  const [creds, setCreds] = useState<Record<string, string>>({});
+  const [costOk, setCostOk] = useState(false);
+  const [reuse, setReuse] = useState(agent.status === 'done' || agent.status === 'error');
+  const filled = FIELDS[target].every(([k]) => (creds[k] ?? '').trim());
+  return (
+    <Stack>
+      <AgentPanel
+        state={state}
+        onChange={onChange}
+        name="deploy"
+        title="Deploy to a sandbox"
+        lead="Packs the production code into one container and starts it, with made-up data, so people can try the real app. It is a sandbox, not production: there is no real database, sign-in or connection to SIT systems."
+        runLabel="Deploy"
+        options={{ target, credentials: target === 'docker' ? undefined : creds, cost_ok: costOk, reuse }}
+        runDisabled={!filled || (target !== 'docker' && !costOk)}
+        afterRun={() => setCreds({})}
+        optionsForm={
+          <Stack>
+            <Fieldset legend="Where to deploy">
+              {TARGETS.map((t) => <Radio key={t.id} name="target" label={`${t.label}. ${t.help}`} checked={target === t.id} onChange={() => setTarget(t.id)} />)}
+            </Fieldset>
+            <Credentials target={target} values={creds} onChange={setCreds} />
+            {target !== 'docker' && <Checkbox label="I understand that this may cost money in my cloud account until I remove the sandbox." checked={costOk} onChange={(e) => setCostOk(e.target.checked)} />}
+            {(agent.status === 'done' || agent.status === 'error') && (
+              <Checkbox label="Use the container files the agent already wrote (quicker, no cost for Claude). Untick this if the code changed." checked={reuse} onChange={(e) => setReuse(e.target.checked)} />
+            )}
+          </Stack>
+        }
+      >
+        <Files state={state} files={[['deploy/README.md', 'What runs, and what to change before it holds real data'], ['deploy/Dockerfile', 'How the container is built']]} />
+      </AgentPanel>
+      {agent.deployment && <Sandbox state={state} onChange={onChange} />}
+    </Stack>
+  );
+}
+
+function Sandbox({ state, onChange }: PanelProps) {
+  const agent = state.agents.deploy;
+  const dep = agent.deployment!;
+  const removal = agent.removal;
+  const [creds, setCreds] = useState<Record<string, string>>({});
+  const { busy, run, alert } = useChange(onChange);
+  const where = TARGETS.find((t) => t.id === dep.target)!.label;
+  return (
+    <Card>
+      <CardHead title="The sandbox" level={3} actions={<Badge tone="success">Running</Badge>} />
+      <CardBody>
+        <Stack>
+          {alert}
+          <p>On {where}{dep.region ? ` (${dep.region})` : ''}: <a className="sit-link" href={dep.url} target="_blank" rel="noreferrer">{dep.url}</a></p>
+          {!!dep.notes?.length && <ul className="intake-list">{dep.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+          {removal?.status === 'running' ? (
+            <Stack><Spinner label="Removing the sandbox" showLabel /><ul className="intake-activity">{removal.activity.map((a, i) => <li key={i}>{a.text}</li>)}</ul></Stack>
+          ) : (
+            <>
+              {removal?.status === 'error' && <Alert tone="danger" title="The sandbox was not removed">{removal.error}</Alert>}
+              <Credentials target={dep.target} values={creds} onChange={setCreds} />
+              <Cluster>
+                <Button disabled={busy || !FIELDS[dep.target].every(([k]) => (creds[k] ?? '').trim())} onClick={() => void run(() => api.removeDeployment(state.id, dep.target === 'docker' ? undefined : creds)).then((ok) => ok && setCreds({}))}>
+                  Remove the sandbox
+                </Button>
+              </Cluster>
+              <p className="intake-muted">{dep.target === 'docker' ? 'Stops the container and removes its image.' : 'Deletes everything the app made for it in the cloud, so it costs nothing more.'}</p>
+            </>
+          )}
+        </Stack>
+      </CardBody>
+    </Card>
   );
 }

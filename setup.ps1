@@ -41,6 +41,7 @@ if (-not (Test-Path (Join-Path $SitCanvas 'react\dist\sit-canvas.css'))) {
   Push-Location $SitCanvas; npm run build:css --workspace react; Pop-Location
 }
 node (Join-Path $root 'scripts\get-swagger-ui.mjs')
+node (Join-Path $root 'scripts\get-echarts.mjs')
 Write-Host 'Building the interface'
 $env:SIT_CANVAS = $SitCanvas
 node (Join-Path $root 'ui\build.mjs')

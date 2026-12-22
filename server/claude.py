@@ -70,7 +70,7 @@ def kill_tree(proc: subprocess.Popen):
 
 
 def run(prompt: str, cwd: Path, log_file: Path, system: str, tools: str, timeout: int, log: Callable[[str], None],
-        resume: str | None = None, env: dict | None = None,
+        resume: str | None = None, env: dict | None = None, mcp: Path | None = None,
         on_start: Callable[[subprocess.Popen], None] = lambda p: None,
         on_session: Callable[[str], None] = lambda s: None) -> dict:
     """Returns {"text", "session", "cost"}. Raises RuntimeError with a message for the person."""
@@ -80,6 +80,8 @@ def run(prompt: str, cwd: Path, log_file: Path, system: str, tools: str, timeout
            "--allowedTools", tools, "--disallowedTools", "WebFetch,WebSearch", "--append-system-prompt", system]
     if MODEL:
         cmd += ["--model", MODEL]
+    if mcp:  # with --strict-mcp-config, only the servers in this file
+        cmd += ["--mcp-config", str(mcp)]
     if resume:
         cmd += ["--resume", resume]
     full_env = {**os.environ, **(env or {})}

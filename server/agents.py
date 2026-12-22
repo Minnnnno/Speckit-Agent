@@ -19,6 +19,9 @@ from pathlib import Path
 import board
 import claude
 import contracts
+import deploy
+import devops
+import screens
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTRUCTIONS = ROOT / "agents"
@@ -26,11 +29,16 @@ SIT_CANVAS = Path(os.environ.get("SIT_CANVAS", r"C:\Work\SIT-Canvas"))
 # Set this to run another UI agent in place of ours. It runs in the project folder. See docs/agents.md.
 PROTOTYPE_COMMAND = os.environ.get("INTAKE_PROTOTYPE_COMMAND")
 FIXES = 2  # times an agent is sent back to fix problems the checks found
+AFTER: list = []  # called with (session, agent name, who ran it) when an agent finishes
+# Set by the app: (session, who ran it) -> (MCP config file, environment) for reading the project in DevOps, or None
+DEVOPS_MCP = lambda s, user: None
 
-NAMES = {"prototype": "Prototype agent", "api": "API agent", "build": "Production agent", "sprint": "Sprint agent"}
+NAMES = {"prototype": "Prototype agent", "api": "API agent", "build": "Production agent", "sprint": "Sprint agent", "deploy": "Deploy agent"}
 FILE_TOOLS = "Read,Write,Edit,Glob,Grep"
 SHELL = "PowerShell" if os.name == "nt" else "Bash"
-TIMEOUT = {"prototype": 2400, "api": 2400, "build": 5400, "sprint": 1200}
+TIMEOUT = {"prototype": 2400, "api": 2400, "build": 5400, "sprint": 1200, "deploy": 1800}
+# Cloud credentials for a deployment that is starting, by project. Only in memory: never in the state or on disk.
+SECRETS: dict[str, dict] = {}
 
 STACKS = {
     "frontend": ["React (Vite) with SIT Canvas", "Next.js with SIT Canvas", "Angular with SIT Canvas styles", "Vue with SIT Canvas styles"],
@@ -70,7 +78,7 @@ def find_node() -> str | None:
 def versions(data: dict) -> dict:
     """The current version of each thing an agent can read."""
     runs = {n: a.get("run", 0) for n, a in data["agents"].items() if a.get("status") == "done"}
-    return {"requirements": data["version"], "prototype": runs.get("prototype", 0), "api": runs.get("api", 0)}
+    return {"requirements": data["version"], "prototype": runs.get("prototype", 0), "api": runs.get("api", 0), "build": runs.get("build", 0)}
 
 
 def approved(data: dict, what: str) -> bool:
@@ -89,12 +97,16 @@ def out_of_date(data: dict, name: str) -> list[str]:
 
 def blocked(data: dict, name: str) -> str | None:
     """Why this agent cannot start yet."""
+    if name == "deploy":  # it packs the code that exists, whatever has changed since
+        return None if (data["agents"].get("build") or {}).get("status") == "done" else "Build the production code first."
     if not data.get("outputs") or not (data["outputs"].get("parsed") or {}).get("epics"):
         return "Finish the requirements first."
     if data["status"] != "done":
         return "Wait for the requirements to finish updating."
     if not approved(data, "requirements"):
         return "Approve the requirements first."
+    if name == "deploy":
+        return None if (data["agents"].get("build") or {}).get("status") == "done" else "Build the production code first."
     if name == "build":
         if not approved(data, "api"):
             return "Approve the API contracts first. Production code needs them."
@@ -133,7 +145,9 @@ def sprint_input(s) -> dict:
     priority = {u["id"]: u["priority"] for u in reqs["user_stories"]}
     return {"project": data["project"],
             "sprints": [{k: x[k] for k in ("number", "start", "end", "state")} for x in sprints],
-            "velocity_so_far": board.metrics(old)["velocity"] if old else None,
+            # measured: from DevOps when the project is there, otherwise from the app's own board
+            "velocity_so_far": (data.get("devops") or {}).get("velocity") or (board.metrics(old)["velocity"] if old else None),
+            "team_velocity": data["project"].get("velocity"),
             "epics": [{k: e.get(k) for k in ("id", "name", "summary", "priority")} for e in reqs["epics"]],
             "items": [{**i, "priority": min((priority[u] for u in i["stories"] if u in priority), default=None)} for i in items.values() if i["id"] not in locked],
             "started_items_do_not_plan": sorted(locked)}
@@ -141,6 +155,11 @@ def sprint_input(s) -> dict:
 
 def prompt_for(s, name: str, options: dict) -> str:
     text = (INSTRUCTIONS / f"{name}.md").read_text(encoding="utf-8")
+    if name == "deploy":
+        text += f"\n\n## This deployment\n\nTarget: {deploy.TARGETS[options['target']]}. The same files must work for all three targets.\n"
+    if name == "prototype" and options.get("screens"):
+        text += (f"\n\n## This prototype\n\nThe person chose which user stories get a screen: {', '.join(options['screens'])}. Make screens for these only. "
+                 "In screens.md and screen-notes.json, cover only these stories and the requirements they need.\n")
     if name == "build":
         runs = f"You may run commands with the {SHELL} tool, to install packages and run the tests. No other shell is allowed." if can_run_code() else \
             'You cannot run commands here. Write the tests and the code, and report every test as "not run".'
@@ -160,10 +179,11 @@ def can_run_code() -> bool:
     return os.environ.get("INTAKE_BUILD_RUNS_TESTS", default) == "1"
 
 
-def prepare(s, name: str):
+def prepare(s, name: str, log=lambda text: None) -> str | None:
+    """Returns something to tell people about, if a step was skipped."""
     folder = s.project / {"sprint": "sprints"}.get(name, name)
     folder.mkdir(parents=True, exist_ok=True)
-    if name == "build" or name == "prototype" and not PROTOTYPE_COMMAND:
+    if name in ("build", "deploy") or name == "prototype" and not PROTOTYPE_COMMAND:
         # A copy to read, so the agent has no way to change the design system itself.
         ref = s.ws / "project" / "sit-canvas"
         if not (SIT_CANVAS / "react" / "src").exists():
@@ -175,20 +195,60 @@ def prepare(s, name: str):
             if (SIT_CANVAS / f).exists():
                 (ref / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(SIT_CANVAS / f, ref / f)
+    if name == "prototype" and not PROTOTYPE_COMMAND:
+        return plan_screens(s, folder, log)
     if name == "sprint":
         (folder / "input.json").write_text(json.dumps(sprint_input(s), indent=1, ensure_ascii=False), encoding="utf-8")
 
 
+def plan_screens(s, folder: Path, log) -> str | None:
+    """The Canvas agent plans the screens. If it fails, our prototype agent writes screens.md itself, and this says why."""
+    plan, node = folder / "screen-plan.md", find_node()
+    plan.unlink(missing_ok=True)
+    if not screens.available() or not node:
+        return None
+    try:
+        text = screens.plan(s.project / "requirements.json", node)
+        chosen = (s.data["agents"].get("prototype") or {}).get("options", {}).get("screens")
+        if chosen:
+            text = screens.only(text, {f"SCR-{x}" for x in chosen})
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
+        why = f"The Canvas agent could not plan the screens, so the prototype agent planned them: {e}"[:600]
+        log(why)
+        return why
+    plan.write_text(text, encoding="utf-8")
+    (folder / "screens.md").unlink(missing_ok=True)  # made again from the new plan
+    log(f"The Canvas agent planned {len(screens.sections(text))} screens")
+    return None
+
+
 # --------------------------------------------------------------------------- checks
+
+def check_screens(s, folder: Path) -> list[str]:
+    """Compare the prototype with the Canvas agent's plan, and write screens.md from the plan and the notes."""
+    text, notes = (folder / "screen-plan.md").read_text(encoding="utf-8"), read_json(folder / "screen-notes.json")
+    code = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in folder.glob("*.tsx"))
+    reqs = s.data["outputs"]["parsed"]
+    chosen = (s.data["agents"].get("prototype") or {}).get("options", {}).get("screens")
+    needed = {r for u in reqs["user_stories"] if u["id"] in chosen for r in u.get("requirements", [])} if chosen else None
+    problems = screens.check(text, notes, code, [r for r in reqs["requirements"] if needed is None or r["id"] in needed])
+    if notes and not any("does not have the shape" in p for p in problems):
+        (folder / "screens.md").write_text(screens.merge(text, notes), encoding="utf-8")
+    return problems
+
 
 def check_prototype(s) -> list[str]:
     folder, problems = s.project / "prototype", []
-    screens = folder / "screens.md"
-    if not screens.exists():
+    listing = folder / "screens.md"
+    if (folder / "screen-plan.md").exists() and not PROTOTYPE_COMMAND:
+        problems += check_screens(s, folder)
+    elif not listing.exists():
         problems.append("prototype/screens.md is missing")
     else:
-        text = screens.read_text(encoding="utf-8")
-        missing = [r["id"] for r in s.data["outputs"]["parsed"]["requirements"] if r["type"] == "functional" and r["priority"] == "must" and r["id"] not in text]
+        text = listing.read_text(encoding="utf-8")
+        reqs, chosen = s.data["outputs"]["parsed"], s.data["agents"]["prototype"].get("options", {}).get("screens")
+        needed = {r for u in reqs["user_stories"] if u["id"] in chosen for r in u.get("requirements", [])} if chosen else None
+        missing = [r["id"] for r in reqs["requirements"] if r["type"] == "functional" and r["priority"] == "must" and r["id"] not in text and (needed is None or r["id"] in needed)]
         if missing:
             problems.append(f"screens.md does not say where these requirements are shown, or why they are not: {', '.join(missing)}")
     if PROTOTYPE_COMMAND:
@@ -240,7 +300,25 @@ def check_sprint(s) -> list[str]:
     return problems + [f"Sprint {x['number']} has already started. Use a later one." for x in plan.get("sprints", []) if x.get("number") in closed and x.get("items")]
 
 
-CHECKS = {"prototype": check_prototype, "build": check_build, "sprint": check_sprint,
+def check_deploy(s) -> list[str]:
+    """The files, and then a real build of the container when Docker is here. Its error goes back to the agent."""
+    problems = deploy.check_files(s.project)
+    if problems or deploy.docker_ready():
+        return problems
+    work = deploy.temp_folder(s.dir)
+    try:
+        cfg = deploy.read_config(s.project)
+        deploy.build_image(deploy.context(s.project, work / "context"), f"{deploy.name_for(s.id)}-check:latest", deploy.values(cfg)[1], lambda t: None)
+    except deploy.DeployError as e:
+        return [f"The container does not build. Fix deploy/ (not build/):\n{str(e)[-3000:]}"]
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        if d := deploy.tool("docker"):  # the test image is not needed once it builds; the layers stay cached
+            subprocess.run([d, "image", "rm", f"{deploy.name_for(s.id)}-check:latest"], capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return []
+
+
+CHECKS = {"prototype": check_prototype, "build": check_build, "sprint": check_sprint, "deploy": check_deploy,
           "api": lambda s: contracts.check(s.project / "api", s.data["outputs"]["parsed"])}
 
 
@@ -254,6 +332,21 @@ def finish(s, name: str) -> dict:
         return {}
     if name == "build":
         return {"report": read_json(s.project / "build" / "build-report.json")}
+    if name == "deploy":
+        creds = SECRETS.pop(s.id, {})
+        work = deploy.temp_folder(s.dir)
+        a = s.data["agents"]["deploy"]
+
+        def log(text: str):
+            with s.mutex:
+                a["activity"].append({"at": now(), "text": text})
+                s.save()
+        try:
+            return {"deployment": deploy.deploy(a["options"]["target"], s.project, s.id, creds, work, log), "removal": None}
+        except deploy.DeployError as e:
+            raise RuntimeError(str(e)) from None
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     plan = read_json(s.project / "sprints" / "plan.json")
     items = board.work_items(s.data["outputs"]["parsed"], s.data.get("api_index"))
     s.data["board"] = board.make_board(plan, items, s.data["project"], s.data.get("board"))
@@ -281,6 +374,17 @@ def write_sprint_files(s):
 # --------------------------------------------------------------------------- running
 
 def clean_options(data: dict, name: str, options: dict) -> dict:
+    if name == "deploy":
+        if options.get("target") not in deploy.TARGETS:
+            raise ValueError("Choose where to deploy.")
+        if options["target"] != "docker" and options.get("cost_ok") is not True:
+            raise ValueError("Tick the box to confirm that the deployment may cost money in your cloud account.")
+        return {"target": options["target"], "reuse": bool(options.get("reuse"))}
+    if name == "prototype":
+        # The person may choose which user stories get a clickable screen. None chosen means all of them.
+        known = {u["id"] for u in data["outputs"]["parsed"]["user_stories"]}
+        chosen = [x for x in options.get("screens") or [] if x in known]
+        return {"screens": chosen} if chosen and len(chosen) < len(known) else {}
     if name != "build":
         return {}
     epics = {e["id"] for e in data["outputs"]["parsed"]["epics"]} | {"all"}
@@ -300,10 +404,18 @@ def start(s, name: str, options: dict, by: str):
         if name == "build" and s.data["agents"].get("api", {}).get("status") == "running":
             raise ValueError("Wait for the API agent to finish.")
         current = versions(s.data)
-        inputs = {"prototype": ["requirements"], "api": ["requirements", "prototype"], "build": ["requirements", "prototype", "api"], "sprint": ["requirements", "api"]}[name]
+        if name == "deploy":
+            creds = deploy.clean_credentials(options.get("target"), options.get("credentials"))  # before anything is saved
+            if options.get("target") == "docker" and deploy.docker_ready():
+                raise ValueError(deploy.docker_ready())
+        inputs = {"prototype": ["requirements"], "api": ["requirements", "prototype"], "build": ["requirements", "prototype", "api"], "sprint": ["requirements", "api"],
+                  "deploy": ["build"]}[name]
         s.data["agents"][name] = {"status": "running", "run": old.get("run", 0) + 1, "by": by, "started": now(), "activity": [], "problems": [],
                                   "inputs": {k: current[k] for k in inputs}, "options": clean_options(s.data, name, options),
                                   "cost_usd": old.get("cost_usd", 0.0), "error": None}
+        if name == "deploy":
+            s.data["agents"][name]["deployment"] = old.get("deployment")  # still running until it is replaced or removed
+            SECRETS[s.id] = creds
         s.save()
     threading.Thread(target=_run, args=(s, name), daemon=True).start()
 
@@ -317,11 +429,12 @@ def _run(s, name: str):
             s.save()
 
     try:
-        prepare(s, name)
+        note = prepare(s, name, log)
         problems, session, before = [], None, a["cost_usd"]
         prompt = prompt_for(s, name, a["options"])
         external = name == "prototype" and PROTOTYPE_COMMAND
-        for attempt in range(FIXES + 1):
+        reuse = name == "deploy" and a["options"].get("reuse") and not deploy.check_files(s.project)
+        for attempt in range(0 if reuse else FIXES + 1):
             if external:
                 r = subprocess.run(PROTOTYPE_COMMAND, shell=True, cwd=s.project, capture_output=True, text=True, encoding="utf-8",
                                    errors="replace", timeout=TIMEOUT[name], stdin=subprocess.DEVNULL)
@@ -329,29 +442,82 @@ def _run(s, name: str):
                     raise RuntimeError(f"The prototype command failed: {(r.stderr or r.stdout)[-600:]}")
             else:
                 tools = FILE_TOOLS + (f",{SHELL}" if name == "build" and can_run_code() else "")
-                out = claude.run(prompt, s.project, s.dir / f"{name}.jsonl", SYSTEM, tools, TIMEOUT[name], log, resume=session, env=node_on_path(),
-                                 on_start=lambda p: s.procs.__setitem__(name, p))
+                env, mcp = node_on_path(), None
+                if name == "sprint":
+                    found = DEVOPS_MCP(s, a["by"])
+                    if found:
+                        mcp, extra = found
+                        env, tools = {**env, **extra}, f"{tools},{devops.MCP_READ_TOOLS}"
+                        if attempt == 0:
+                            prompt += ("\n\n## Azure DevOps\n\nThe project is in Azure DevOps. You may read it with the azure-devops tools, for example the "
+                                       "team's capacity for each sprint, or work that is already in progress. Use them to read only. Plan from input.json.\n")
+                out = claude.run(prompt, s.project, s.dir / f"{name}.jsonl", SYSTEM, tools, TIMEOUT[name], log, resume=session, env=env,
+                                 on_start=lambda p: s.procs.__setitem__(name, p), mcp=mcp)
                 session = out["session"]
                 a["cost_usd"] = round(before + out["cost"], 4)
-            log("Checking the files")
+            log("Checking the files" if name != "deploy" else "Checking the files and building the container")
             problems = CHECKS[name](s)
             if not problems or external or attempt == FIXES:
                 break
             log(f"Found {len(problems)} thing(s) to fix")
             prompt = "The app checked your files and found these problems. Fix them all:\n\n" + "\n".join(f"- {p}" for p in problems[:40])
+        if name == "deploy":
+            if problems:
+                raise RuntimeError("The files still have problems: " + "; ".join(problems[:5]))
+            early = finish(s, name)  # minutes of building and starting: the page must not wait for it
         with s.mutex:
             if name == "prototype" and not (s.project / "prototype" / "site" / "index.html").exists():
                 raise RuntimeError(problems[0] if problems else "The prototype was not built.")
-            if name == "sprint" and problems or name == "api" and any("cannot be read" in p or "is missing" in p for p in problems):
+            if (name in ("sprint", "deploy")) and problems or name == "api" and any("cannot be read" in p or "is missing" in p for p in problems):
                 raise RuntimeError("The files still have problems: " + "; ".join(problems[:5]))
-            a.update(finish(s, name), problems=problems, status="done", finished=now())
+            a.update(early if name == "deploy" else finish(s, name), problems=[*([note] if note else []), *problems], status="done", finished=now())
             s.save()
+        for hook in AFTER:
+            try:
+                hook(s, name, a["by"])
+            except Exception as e:  # noqa: BLE001  the agent's work is done; a later step failing must not undo that
+                log(f"After the agent finished: {e}"[:300])
     except Exception as e:  # noqa: BLE001
         with s.mutex:
             a.update(status="error", error=str(e)[:1500])
             s.save()
     finally:
         s.procs.pop(name, None)
+        SECRETS.pop(s.id, None)
+
+
+def remove_deployment(s, options: dict):
+    """Take the sandbox down, in the background. Cloud targets need the credentials again, because they were never kept."""
+    a = s.data["agents"].get("deploy") or {}
+    record = a.get("deployment")
+    if not record:
+        raise ValueError("There is no sandbox to remove.")
+    if a.get("status") == "running" or (a.get("removal") or {}).get("status") == "running":
+        raise ValueError("Wait for the deployment to finish.")
+    creds = deploy.clean_credentials(record["target"], options.get("credentials")) if record["target"] != "docker" else {}
+    a["removal"] = {"status": "running", "activity": [], "error": None}
+    s.save()
+
+    def work():
+        folder = deploy.temp_folder(s.dir)
+
+        def log(text: str):
+            with s.mutex:
+                a["removal"]["activity"].append({"at": now(), "text": text})
+                s.save()
+        try:
+            deploy.remove(record, creds, folder, log)
+            with s.mutex:
+                a.update(deployment=None, removal={"status": "done", "activity": a["removal"]["activity"], "error": None, "finished": now()})
+                s.save()
+        except Exception as e:  # noqa: BLE001
+            with s.mutex:
+                a["removal"].update(status="error", error=str(e)[:800])
+                s.save()
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    threading.Thread(target=work, daemon=True).start()
 
 
 def approve(s, what: str, by: str):

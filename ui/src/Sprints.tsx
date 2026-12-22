@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import { Alert, AutoGrid, Badge, Button, Card, CardBody, CardHead, Cluster, Dialog, Progress, SegmentedControl, SelectField, Stack, StatCard, Table, TextAreaField } from '@sit-canvas/react';
-import { api, type Board, type CardItem, type SessionState, type Sprint } from './api';
+import { api, type Board, type CardItem, type LiveSprint, type SessionState, type Sprint } from './api';
 import { AgentPanel, Files, useChange, type PanelProps } from './Agents';
 import { ProjectFields, readProject } from './ProjectFields';
+import { LiveBoard } from './DevOps';
 
 const day = (d: string) => new Date(`${d}T00:00`).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' });
 const sum = (cards: CardItem[]) => cards.reduce((n, c) => n + c.points, 0);
@@ -45,7 +46,14 @@ export function Sprints({ state, onChange }: PanelProps) {
       >
         {!!agent.notes?.length && <Alert tone="info" title="Notes from the sprint agent"><ul className="intake-list">{agent.notes.map((n) => <li key={n}>{n}</li>)}</ul></Alert>}
       </AgentPanel>
-      {board && <BoardView board={board} state={state} onChange={onChange} />}
+      {state.devops?.count ? (
+        <LiveBoard state={state} onChange={onChange} below={(live) => <LiveSprints sprints={live.metrics?.sprints ?? []} />} />
+      ) : board && (
+        <>
+          {state.devops && <Alert tone="info" title="This project is linked to Azure DevOps">Send it from the Azure DevOps page. Then this board shows the work as it is in DevOps.</Alert>}
+          <BoardView board={board} state={state} onChange={onChange} />
+        </>
+      )}
     </Stack>
   );
 }
@@ -261,8 +269,32 @@ function SprintRecord({ sprint, onSave, busy }: { sprint: Sprint; onSave: (retro
   );
 }
 
+/** The burndown of each sprint, from what is closed in DevOps. */
+function LiveSprints({ sprints }: { sprints: LiveSprint[] }) {
+  const pick = sprints.find((s) => s.state === 'active') ?? sprints.find((s) => s.state === 'planned') ?? sprints[sprints.length - 1];
+  const [n, setN] = useState(pick ? String(pick.number) : '');
+  const sprint = sprints.find((s) => String(s.number) === n);
+  if (!sprints.length) return null;
+  return (
+    <Card>
+      <CardHead title="Burndown" level={3} actions={sprint ? <Badge>{sprint.committed} points, {sprint.completed} closed</Badge> : undefined} />
+      <CardBody>
+        <Stack>
+          <SelectField label="Sprint" value={n} onChange={(e) => setN(e.target.value)}>
+            {sprints.map((s) => <option key={s.number} value={s.number}>{`Sprint ${s.number}: ${day(s.start)} to ${day(s.end)}${s.state === 'active' ? ' (current)' : s.state === 'closed' ? ' (ended)' : ''}`}</option>)}
+          </SelectField>
+          {sprint && <p><strong>Goal:</strong> {sprint.goal || 'not set'}</p>}
+          {sprint && <Burndown sprint={sprint} />}
+          {sprints.some((s) => s.state === 'closed') && <Table label="Velocity" rows={sprints.filter((s) => s.state === 'closed')} getRowId={(s) => String(s.number)}
+            columns={[{ key: 'number', header: 'Sprint' }, { key: 'committed', header: 'Planned points', numeric: true }, { key: 'completed', header: 'Closed points', numeric: true }]} />}
+        </Stack>
+      </CardBody>
+    </Card>
+  );
+}
+
 /** SIT Canvas's LineChart cannot draw a line that stops at today, so the burndown has its own small chart. */
-function Burndown({ sprint }: { sprint: Sprint }) {
+function Burndown({ sprint }: { sprint: Pick<Sprint, 'state' | 'burndown'> }) {
   const [table, setTable] = useState(false);
   const data = sprint.burndown;
   const W = 640, H = 240, L = 40, R = 16, T = 12, B = 28;

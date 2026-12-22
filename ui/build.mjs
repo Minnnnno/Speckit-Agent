@@ -33,4 +33,5 @@ copyFileSync(join(canvas, 'assets', 'banner', 'staff.jpg'), join(dist, 'banner.j
 copyFileSync(join(here, 'src', 'app.css'), join(dist, 'app.css'));
 for (const f of ['index.html', 'api-docs.html', 'api-docs.js']) copyFileSync(join(here, f), join(dist, f));
 for (const f of ['swagger-ui.css', 'swagger-ui-bundle.js']) copyFileSync(join(here, 'vendor', 'swagger-ui', f), join(dist, f));
+copyFileSync(join(here, 'vendor', 'echarts', 'echarts.min.js'), join(dist, 'echarts.min.js'));
 console.log('UI built in', dist);

@@ -8,6 +8,8 @@ from __future__ import annotations
 import math
 from datetime import date, datetime, timedelta
 
+from requirements import kind
+
 STATUSES = ["To do", "In progress", "In review", "Done"]
 POINTS = {"S": 2, "M": 3, "L": 5}
 
@@ -25,7 +27,17 @@ def clean_project(p: dict) -> dict:
         raise ValueError("The project length must be between 1 and 104 weeks.")
     if not 1 <= sprint <= 6 or sprint > weeks:
         raise ValueError("A sprint must be between 1 and 6 weeks, and no longer than the project.")
-    return {"duration_weeks": weeks, "sprint_weeks": sprint, "start_date": start.isoformat()}
+    velocity = p.get("velocity")
+    if velocity in ("", None):
+        velocity = None
+    else:
+        try:
+            velocity = int(velocity)
+        except (TypeError, ValueError):
+            raise ValueError("Enter the team's velocity as a whole number of points, or leave it empty.") from None
+        if not 1 <= velocity <= 500:
+            raise ValueError("The team's velocity must be between 1 and 500 points a sprint.")
+    return {"duration_weeks": weeks, "sprint_weeks": sprint, "start_date": start.isoformat(), "velocity": velocity}
 
 
 def calendar(project: dict) -> list[dict]:
@@ -40,17 +52,26 @@ def calendar(project: dict) -> list[dict]:
 
 
 def work_items(reqs: dict, apis: dict | None) -> dict[str, dict]:
-    """Everything that can go on the board: each issue, and each API to request from another department."""
+    """Everything that can go on the board: each issue, each non-functional requirement that no issue covers,
+    and each API to request from another department."""
     story_epic = {u["id"]: u.get("epic") for u in reqs.get("user_stories", [])}
+    nfr = {r["id"]: r for r in reqs.get("requirements", []) if kind(r) == "NFR"}
     items = {}
     for t in reqs.get("technical_stories", []):
         stories = t.get("user_stories", [])
         items[t["id"]] = {"id": t["id"], "kind": "issue", "title": t["title"], "area": t.get("area", ""), "stories": stories,
-                          "epics": sorted({story_epic[s] for s in stories if story_epic.get(s)}),
+                          "epics": sorted({story_epic[s] for s in stories if story_epic.get(s)}), "description": t.get("description", ""),
+                          "requirements": t.get("requirements", []), "nfr": [r for r in t.get("requirements", []) if r in nfr],
                           "depends_on": t.get("depends_on", []), "points": POINTS.get(str(t.get("estimate", "M"))[:1], 3)}
+    covered = {r for i in items.values() for r in i["requirements"]}
+    for r in nfr.values():
+        if r["id"] not in covered:  # quality work needs time in a sprint too
+            items[f"QW-{r['id']}"] = {"id": f"QW-{r['id']}", "kind": "nfr", "title": f"Meet {r['id']}: {r.get('statement', '')[:90]}", "area": r.get("category") or "Quality",
+                                     "stories": [], "epics": [], "description": r.get("statement", ""), "requirements": [r["id"]], "nfr": [r["id"]],
+                                     "depends_on": [], "points": 2}
     for a in (apis or {}).get("system_apis", []):
-        items[a["id"]] = {"id": a["id"], "kind": "api-request", "title": f"Agree the API for: {a['system']}",
-                          "area": "API request", "stories": [], "epics": [], "depends_on": [], "points": 0}
+        items[a["id"]] = {"id": a["id"], "kind": "api-request", "title": f"Agree the API for: {a['system']}", "description": a.get("purpose", ""),
+                          "area": "API request", "stories": [], "epics": [], "requirements": [], "nfr": [], "depends_on": [], "points": 0}
     return items
 
 
@@ -101,7 +122,7 @@ def make_board(plan: dict, items: dict[str, dict], project: dict, old: dict | No
     before, locked = {c["id"]: c for c in (old or {}).get("cards", [])}, locked_items(old)
     cards = []
     for i, item in items.items():
-        points_ = (plan.get("points") or {}).get(i, item["points"]) if item["kind"] == "issue" else 0
+        points_ = (plan.get("points") or {}).get(i, item["points"]) if item["kind"] != "api-request" else 0
         card = {**item, "points": points_, "sprint": where.get(i), "status": "To do", "assignee": "", "done_at": None}
         if i in before:
             keep = ("status", "assignee", "done_at") + (("sprint", "points") if i in locked else ())

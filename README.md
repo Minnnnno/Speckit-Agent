@@ -48,6 +48,7 @@ Optional settings:
 - `INTAKE_MAX_RUNS`: how many agents may run at once (default 3). Others wait.
 - `INTAKE_HOME`: where projects and accounts are kept (default: this folder).
 - `INTAKE_PROTOTYPE_COMMAND`: another UI agent to run instead of ours. See `docs/agents.md`.
+- `INTAKE_CANVAS_AGENT`: the path of the Canvas agent, which plans the screens (default `C:\Work\canvas-agent\canvas-agent.cjs`). It is not in this repository. Without it, the prototype agent plans them itself.
 - `INTAKE_PUBLIC_URL`: the HTTPS address people use, when the app runs behind a web server.
 - `INTAKE_BUILD_RUNS_TESTS`: `1` lets the production agent run commands, so it can run the tests. On by default on your own computer, and off when other computers can reach the app.
 
@@ -108,6 +109,79 @@ The server checks `requirements.json` after every run:
 
 The results page shows the outcome.
 
+## Run it in Azure
+
+`cloud/` puts the app on Azure Container Apps, so people can use it without anyone's computer being on.
+
+```powershell
+az login
+node ui\build.mjs            # the UI must be built first
+.\cloud\deploy.ps1 -Subscription "<subscription>" -ResourceGroup <group>   # the first time: makes everything
+.\cloud\deploy.ps1           # later: rolls out the new code
+```
+
+The resource group must exist, and you need Contributor on it. The app goes in Southeast Asia unless you give `-Location`. It makes:
+- **a container registry (Basic).** The image is built in Azure, so Docker is not needed;
+- **a storage account with one file share.** Projects and accounts are kept there, so no database is needed;
+- **Claude, through Azure AI Foundry** (in East US 2, because Southeast Asia does not offer it): Sonnet for the agents and Haiku for small tasks, billed to the subscription. No Anthropic account is needed. To use an Anthropic API key instead, run `.\cloud\set-key.ps1`;
+- **a Container Apps environment and the app.** 1 vCPU, 2 GiB, HTTPS. It scales to zero after an hour with no visits and runs at most one copy, because running agents are kept in memory. The first visit after that waits about half a minute while it starts.
+
+The names are kept in `data/cloud.json`, which is not in git. Secrets (the registry password, the key that encrypts people's DevOps tokens, the Foundry key) are kept only as Azure secrets.
+
+**First sign-in:** the first account needs the setup code from the app's log: `az containerapp logs show -n software-factory -g <group> --tail 50`. Then add the other people on the Accounts page.
+
+**How files are kept:** the app works on the container's own disk, which is fast and allows what npm needs. Every minute, and when the container stops, `server/mirror.py` copies the files to the share. It copies them back when the container starts. Installed packages (`node_modules`) are not kept, so an agent installs them again when it needs them.
+
+**In the cloud:** dictation is off (no whisper.cpp), and the Deploy step cannot use Docker. The Canvas agent is not included.
+
+## Azure DevOps
+
+Azure DevOps is the only board. The app creates and updates the work there, and people move, assign and close it either in DevOps or on the app's Sprints page.
+
+**Each person** connects their own DevOps organisations, on a project's Azure DevOps page or when starting a project: the organisation's link and a personal access token. A token made for *All accessible organizations* works everywhere, and the app then finds every organisation the person is in. Scopes: Work Items (read and write), Project and Team (read, write and manage, to make new projects), Code, Wiki and Test Management (read and write). The app keeps tokens encrypted with Windows DPAPI in `data/devops-tokens.json`, one per person and organisation, and never shows them again. Changes then show in DevOps under that person's name. When the app runs only on your own computer, it can use your Azure CLI sign-in (`az login`) instead.
+
+**Each project** asks, when it starts, which organisation and project its work goes to: a DevOps project that uses the **Software Factory Agile** process, or a new one that the app makes. "Decide later" is fine too: choose on the project's Azure DevOps page. The process is Agile with two additions: a **Requirement** work item with a field **Requirement Kind** (Functional or Non-functional), and story points on tasks. The app sets it up in an organisation the first time it makes a project there.
+
+There is no super admin in the app: each person's DevOps permissions decide what they can see and change. To work together, invite people to the organisation and project in DevOps.
+
+**What goes where:**
+
+| In the app | In DevOps |
+|---|---|
+| The product | Epic |
+| Epic | Feature |
+| User story | User Story |
+| FR and NFR | Requirement, with Requirement Kind |
+| Technical story, API request | Task, child of its first user story and related to the rest |
+| NFR that no task covers | Task `QW-<id>`, so quality work is planned in sprints too |
+| Test | Test Case, linked by *Tested By*; plus a test plan with one suite per epic |
+| Sprints | Iterations, with each task in its sprint |
+| Traceability | Wiki page *Software Factory / Traceability* |
+| Project files | Git repository, branch `software-factory` (`.env` files and `node_modules` are left out) |
+
+Everything carries the tag `software-factory`. The app sends only what changed since last time, so work that people moved, assigned or closed in DevOps stays as they left it. Anything removed from the requirements is closed in DevOps, not deleted. The app sends changes by itself after the requirements are approved or edited, and after the sprint and production agents finish.
+
+**Velocity:** the sprint agent reads the board through Microsoft's Azure DevOps MCP server (`@azure-devops/mcp`, read-only tools only) and uses the velocity of closed sprints. Before any sprint has closed, the team velocity entered in the project dates is used, if there is one.
+
+**Test plans** need the Test Plans licence (Basic + Test Plans, or Visual Studio Enterprise). Without it, DevOps refuses the test plan and the test cases are still there as work items.
+
+## Deploy to a sandbox
+
+The deploy agent packs the production code into one container on port 8080, with made-up data, and writes `deploy/Dockerfile`, `deploy/deploy.json` and `deploy/README.md`. The app then builds it and runs it on one of:
+- **Docker Desktop** on this computer. Free. Docker Desktop must be running.
+- **Azure Container Apps**, with a service principal (tenant, client ID, secret, subscription) that the person enters.
+- **AWS App Runner**, with an access key the person enters. Needs the AWS CLI.
+
+Cloud credentials are used for that run only. They are never written to disk or to the project, and they are removed from every message shown. A cloud deployment costs money until someone presses **Remove**, so the person must tick a box to agree first. It is a sandbox, not production: there is no real database, sign-in or connection to SIT systems.
+
+## Overview, graphs and documents
+
+The project overview shows figures (stories, requirements done, points done, tests, open questions) and a flowchart of the product. Open an epic to see its stories. The Traceability page shows, for each requirement, its stories, the work done in DevOps and its tests, with a graph for each epic. Graphs use [Mermaid](https://mermaid.js.org/) 11 (MIT), copied into `ui/vendor/mermaid` by `setup.ps1` and checked against its published hash.
+
+**Download a document** on the overview: choose the parts, then *Summary* (for management) or *Full detail*, then Word or PowerPoint. `server/office.py` writes the files with no extra libraries.
+
+**Edits:** on the Requirements page, people can change, add or remove a user story or requirement. Each edit makes a new version, names who made it, sends the change to DevOps and marks later steps as out of date. Edits are kept when the requirements agent runs again.
+
 ## Voice
 
 Press **Dictate**, allow the microphone, speak, then press **Stop**. The words are added to the text box, where they can be edited. People using the app install nothing.
@@ -124,7 +198,9 @@ Press **Dictate**, allow the microphone, speak, then press **Stop**. The words a
 - `server/app.py`: the web server and the requirements step.
 - `server/agents.py`: the other agents, approvals, and what is out of date. Their instructions are in `agents/`.
 - `server/claude.py`: runs Claude Code. `server/requirements.py`, `server/contracts.py` and `server/board.py`: the checks and sums.
+- `server/screens.py`: runs the Canvas agent and makes `screens.md`.
 - `server/auth.py`: accounts.
+- `server/devops.py` and `server/tracker.py`: Azure DevOps. `server/office.py`: Word and PowerPoint. `server/deploy.py`: Docker, Azure and AWS.
 - `server/speech.py`: dictation, through whisper.cpp.
 - `ui/`: the React app. `src/App.tsx` holds the interview, `src/Requirements.tsx`, `src/Agents.tsx` and `src/Sprints.tsx` the other screens, `src/Dictate.tsx` the voice button and `src/Markdown.tsx` a safe renderer for Claude's messages. `build.mjs` builds it.
 - `extensions/intake-interview/` and `extensions/intake-outputs/`: the local Spec Kit extensions.
@@ -159,14 +235,14 @@ The detailed test results are kept outside this repository.
 - **It listens on 127.0.0.1 only**, so other computers cannot reach it until it is hosted (see below).
 - **The requirements agent can run PowerShell**, because Spec Kit's scripts need it. Only upload documents you trust.
 - **Production code needs an engineer's review** and the security vendor's test. The test results shown are the agent's own report.
-- **Velocity and burndown** come from what people do on the board. There is no velocity until a sprint is finished.
+- **Velocity and burndown** come from what people close in Azure DevOps. There is no measured velocity until a sprint is finished.
 - **Uploads and specs stay on this machine**, in `sessions/`. The text is sent to Anthropic through Claude Code, so do not upload documents that cannot go to a cloud model under SIT policy.
 - **Each intake costs money**: US$1.50 to US$2 for a detailed interview with Sonnet 5.5 in testing. The screen shows Claude Code's own estimate.
 - **Accessibility:** the UI uses SIT Canvas components but has not had the full SIT Canvas test pass (axe, keyboard, 200% zoom). I checked it only with headless Chrome screenshots.
-- **Hosting:** it cannot run on Vercel or similar, because each step runs for minutes, starts other programs and saves files. It needs a server that stays on, plus HTTPS, SIT single sign-on, an Anthropic API key and PDF reading that works without Windows.
+- **Hosting:** it cannot run on Vercel or similar, because each step runs for minutes, starts other programs and saves files. It runs on Azure Container Apps instead (see *Run it in Azure*). SIT single sign-on is not built yet.
 - **Page numbers** quoted from a PDF are sometimes wrong, mostly when the printed numbers differ from the PDF's own. Check them before relying on them.
 - **Not built yet:**
   - separate project rules for each app;
   - the `assess` extension, which is installed but not wired in for vague input;
   - PowerPoint and Excel uploads (see MarkItDown in `PLUGINS.md`);
-  - sending the board to Jira or Azure DevOps.
+  - deploying to Azure or AWS has not been tried with real credentials yet.

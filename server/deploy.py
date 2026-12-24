@@ -20,11 +20,12 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-TARGETS = {"docker": "Docker Desktop on this computer", "azure": "Azure Container Apps", "aws": "AWS App Runner"}
+TARGETS = {"docker": "Docker Desktop on this computer", "azure": "Azure Container Apps", "aws": "AWS App Runner", "html": "A clickable HTML package"}
 FIELDS = {
     "azure": ["tenant_id", "client_id", "client_secret", "subscription_id", "region"],
     "aws": ["access_key_id", "secret_access_key", "region"],
     "docker": [],
+    "html": [],
 }
 SKIP = {"node_modules", "dist", ".git", "__pycache__", ".venv", "venv", "target", "bin", "obj", ".next", "coverage"}
 Log = Callable[[str], None]

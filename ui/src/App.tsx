@@ -11,11 +11,13 @@ import {
   CardBody,
   CardHead,
   Cluster,
+  Dialog,
   Dropzone,
   EmptyState,
   Fieldset,
   Footer,
   Icon,
+  Menu,
   PageHeader,
   Pagination,
   SearchField,
@@ -27,11 +29,12 @@ import {
   Stack,
   Stepper,
   Switch,
+  Tabs,
   TextAreaField,
   ThemeProvider,
   type HeaderBanner,
 } from '@sit-canvas/react';
-import { api, SignedOut, type DevopsChoiceValue, type DevopsMe, type Me, type Question, type SessionItem, type SessionState } from './api';
+import { api, BOARD_NAME, boardName, SignedOut, type DevopsChoiceValue, type ProjectList, type ProjectView, type DevopsMe, type Me, type Question, type SessionItem, type SessionState } from './api';
 import { DevopsChoice } from './DevOps';
 import { People, SignIn } from './Account';
 import { Dictate } from './Dictate';
@@ -175,23 +178,107 @@ function Main({ me, shell }: { me: Me; shell: (content: ReactNode, nav?: ReactNo
 
 /* ---------------------------------------------------------------- home */
 
+const VIEWS: { id: ProjectView; label: string; empty: string }[] = [
+  { id: 'recent', label: 'Recent projects', empty: 'The projects you, or people you share with, changed last appear here.' },
+  { id: 'all', label: 'All projects', empty: 'Your projects, and those shared with you, appear here.' },
+  { id: 'archived', label: 'Archived projects', empty: 'Projects you archive move here. You can restore them at any time.' },
+];
+
+type Pending = { action: 'archive' | 'restore' | 'delete'; item: SessionItem };
+
 function Home({ onNew }: { onNew: () => void }) {
-  const [items, setItems] = useState<SessionItem[]>([]);
+  const [view, setView] = useState<ProjectView>('recent');
+  const [list, setList] = useState<ProjectList | null>(null);
   const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
-  const [total, setTotal] = useState(0);
   const [q, setQ] = useState('');
   const [category, setCategory] = useState('');
-  const [categories, setCategories] = useState<string[]>([]);
+  const [reload, setReload] = useState(0);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
   useEffect(() => {
-    api.list({ page, q, category }).then((r) => {
-      setItems(r.sessions);
-      setPages(r.pages);
-      setTotal(r.total);
-      setCategories(r.categories);
+    api.list({ page, q, category, view }).then((r) => {
+      setList(r);
       if (r.page !== page) setPage(r.page);
-    }, () => setItems([]));
-  }, [page, q, category]);
+    }, () => setList(null));
+  }, [page, q, category, view, reload]);
+
+  const confirm = async () => {
+    if (!pending) return;
+    setBusy(true);
+    setError('');
+    const name = pending.item.title || 'Untitled intake';
+    try {
+      if (pending.action === 'delete') await api.remove(pending.item.id);
+      else await api.archive(pending.item.id, pending.action === 'archive');
+      setDone(pending.action === 'delete' ? `${name} was deleted.` : pending.action === 'archive' ? `${name} was archived. It is on the Archived projects tab.` : `${name} was restored to All projects.`);
+      setPending(null);
+      setReload((n) => n + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const items = list?.sessions ?? [];
+  const current = VIEWS.find((v) => v.id === view)!;
+  const panel = (
+    <>
+      <div className="intake-pager">
+        <SearchField label="Search projects by title" placeholder="Search by title" onSearch={(v) => { setQ(v); setPage(1); }} />
+        {(list?.categories.length ?? 0) > 0 && (
+          <SelectField label="Category" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
+            <option value="">All categories</option>
+            {list!.categories.map((c) => <option key={c}>{c}</option>)}
+          </SelectField>
+        )}
+      </div>
+      {items.length === 0 ? (
+        <EmptyState title={q || category ? 'No project matches' : view === 'archived' ? 'No archived projects' : 'No projects yet'} level={3}>
+          {q || category ? 'Try another search or category.' : current.empty}
+        </EmptyState>
+      ) : (
+        <RowList plain>
+          {items.map((s) => (
+            <Row
+              key={s.id}
+              title={<a className="sit-link" href={`/s/${s.id}`}>{s.title || 'Untitled intake'}</a>}
+              meta={[
+                view === 'recent' && s.changed ? `Changed ${when(s.changed)}` : when(s.created),
+                ...(s.status === 'new' ? [] : madeFrom(s)),
+                ...(s.archived ? [`Archived ${when(s.archived.at)}`] : []),
+              ].join(' · ')}
+              action={
+                <Cluster>
+                  {s.category && <Badge>{s.category}</Badge>}
+                  {s.board && <Badge tone="info">{BOARD_NAME[s.board]}</Badge>}
+                  <StatusBadge status={s.status} />
+                  {s.mine && (
+                    <Menu
+                      label={`Actions for ${s.title || 'Untitled intake'}`}
+                      icon="menu"
+                      iconOnly
+                      align="end"
+                      items={[
+                        s.archived
+                          ? { id: 'restore', label: 'Restore', icon: 'inbox', onSelect: () => setPending({ action: 'restore', item: s }) }
+                          : { id: 'archive', label: 'Archive', icon: 'inbox', onSelect: () => setPending({ action: 'archive', item: s }) },
+                        { id: 'delete', label: 'Delete', icon: 'x', danger: true, onSelect: () => setPending({ action: 'delete', item: s }) },
+                      ]}
+                    />
+                  )}
+                </Cluster>
+              }
+            />
+          ))}
+        </RowList>
+      )}
+      {(list?.pages ?? 1) > 1 && <Pagination page={page} pageCount={list!.pages} onPageChange={setPage} label="Pages of projects" />}
+    </>
+  );
+  const name = pending ? pending.item.title || 'Untitled intake' : '';
   return (
     <Stack>
       <PageHeader
@@ -203,41 +290,52 @@ function Home({ onNew }: { onNew: () => void }) {
           </Button>
         }
       />
+      {done && <Alert tone="success" action={<Button variant="quiet" size="sm" onClick={() => setDone('')}>Dismiss</Button>}>{done}</Alert>}
       <Card>
-        <CardHead title="Projects" actions={<span className="intake-muted">{total} {total === 1 ? 'project' : 'projects'}</span>} />
+        <CardHead title="Projects" actions={<span className="intake-muted">{list?.total ?? 0} {list?.total === 1 ? 'project' : 'projects'}</span>} />
         <CardBody>
-          <div className="intake-pager">
-            <SearchField label="Search projects by title" placeholder="Search by title" onSearch={(v) => { setQ(v); setPage(1); }} />
-            {categories.length > 0 && (
-              <SelectField label="Category" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
-                <option value="">All categories</option>
-                {categories.map((c) => <option key={c}>{c}</option>)}
-              </SelectField>
-            )}
-          </div>
+          <Tabs
+            label="Which projects"
+            value={view}
+            onChange={(id) => { setView(id as ProjectView); setPage(1); }}
+            tabs={VIEWS.map((v) => ({
+              id: v.id,
+              label: `${v.label}${list?.counts ? ` (${list.counts[v.id]})` : ''}`,
+              panel: v.id === view ? <Stack>{panel}</Stack> : null,
+            }))}
+          />
         </CardBody>
-        {items.length === 0 ? (
-          <CardBody>
-            <EmptyState title={q || category ? 'No project matches' : 'No projects yet'} level={3}>
-              {q || category ? 'Try another search or category.' : 'Your projects, and those shared with you, appear here.'}
-            </EmptyState>
-          </CardBody>
-        ) : (
-          <RowList plain>
-            {items.map((s) => (
-              <Row
-                key={s.id}
-                title={<a className="sit-link" href={`/s/${s.id}`}>{s.title || 'Untitled intake'}</a>}
-                meta={[new Date(s.created).toLocaleString('en-SG', { dateStyle: 'medium', timeStyle: 'short' }), ...(s.status === 'new' ? [] : madeFrom(s))].join(' · ')}
-                action={<Cluster>{s.category && <Badge>{s.category}</Badge>}{s.devops && <Badge tone="info">DevOps</Badge>}<StatusBadge status={s.status} /></Cluster>}
-              />
-            ))}
-          </RowList>
-        )}
-        {pages > 1 && <CardBody><Pagination page={page} pageCount={pages} onPageChange={setPage} label="Pages of projects" /></CardBody>}
       </Card>
+      <Dialog
+        open={!!pending}
+        onClose={() => { if (!busy) { setPending(null); setError(''); } }}
+        variant="alert"
+        size="sm"
+        title={pending?.action === 'delete' ? `Delete ${name}?` : pending?.action === 'archive' ? `Archive ${name}?` : `Restore ${name}?`}
+        description={
+          pending?.action === 'delete'
+            ? 'This removes the project for everyone it is shared with: the requirements, documents, prototype, code and sprint plan. It cannot be undone. Work already sent to a board stays there.'
+            : pending?.action === 'archive'
+              ? 'It moves to Archived projects, for everyone it is shared with. Nothing is deleted, and you can restore it at any time.'
+              : 'It moves back to All projects and Recent projects.'
+        }
+        actions={
+          <>
+            <Button variant="secondary" autoFocus disabled={busy} onClick={() => { setPending(null); setError(''); }}>Cancel</Button>
+            <Button variant="primary" disabled={busy} onClick={confirm}>
+              {busy ? 'Working…' : pending?.action === 'delete' ? 'Delete for good' : pending?.action === 'archive' ? 'Archive' : 'Restore'}
+            </Button>
+          </>
+        }
+      >
+        {error && <Alert tone="danger">{error}</Alert>}
+      </Dialog>
     </Stack>
   );
+}
+
+function when(iso: string): string {
+  return new Date(iso).toLocaleString('en-SG', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 /** How an intake was made, so that intakes with the same title can be told apart. */
@@ -267,11 +365,11 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const summary = useRef<HTMLDivElement>(null);
   const [mine, setMine] = useState<DevopsMe | null>(null);
-  const [choice, setChoice] = useState<DevopsChoiceValue>({ org: '', project: '', create: false });
+  const [choice, setChoice] = useState<DevopsChoiceValue>({ tool: 'azure', org: '', project: '', create: false });
   useEffect(() => {
     api.devopsMe().then((m) => {
       setMine(m);
-      if (m.orgs.length === 1) setChoice({ org: m.orgs[0].name, project: '', create: false });
+      if (m.orgs.length === 1) setChoice({ tool: 'azure', org: m.orgs[0].name, project: '', create: false });
     }, () => setMine(null));
   }, []);
 
@@ -298,7 +396,7 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
       return;
     }
     if (choice.org && !choice.project.trim()) {
-      setProblem(choice.create ? 'Enter a name for the new DevOps project, or choose "Decide later".' : 'Choose the DevOps project, or choose "Decide later".');
+      setProblem(choice.create ? `Enter a name for the new ${BOARD_NAME[choice.tool]} project, or choose "Decide later".` : `Choose the ${BOARD_NAME[choice.tool]} project, or choose "Decide later".`);
       requestAnimationFrame(() => summary.current?.focus());
       return;
     }
@@ -331,13 +429,13 @@ function StartForm({ state, onChange }: { state: SessionState; onChange: (s: Ses
         <Fieldset legend="How long is the project?">
           <ProjectFields project={state.project} />
         </Fieldset>
-        <Fieldset legend="Where does the work go in Azure DevOps?">
+        <Fieldset legend="Where does the work go: Azure DevOps, GitLab or Jira?">
           {state.devops ? (
-            <p>{state.devops.org} / {state.devops.project}</p>
+            <p>{boardName(state.devops)}: {state.devops.org} / {state.devops.project}</p>
           ) : mine ? (
             <DevopsChoice mine={mine} onMine={setMine} value={choice} onValue={setChoice} later />
           ) : (
-            <Spinner label="Loading your DevOps organisations" showLabel />
+            <Spinner label="Loading your boards" showLabel />
           )}
           <p className="intake-muted">The epics, user stories, requirements, tasks, tests and sprints are created there once the requirements are approved.</p>
         </Fieldset>

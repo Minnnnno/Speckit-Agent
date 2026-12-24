@@ -3,7 +3,7 @@ import {
   AutoGrid, Badge, Button, Card, CardBody, CardGrid, CardHead, Checkbox, Cluster, Fieldset, LinkButton, PageHeader, Progress, Radio, Row, RowList,
   SelectField, SideNav, Stack, StatCard, TextField,
 } from '@sit-canvas/react';
-import { api, reportUrl, type AgentName, type Live, type Me, type Person, type RequirementsDoc, type SessionState, type TraceRow } from './api';
+import { api, boardName, reportUrl, type AgentName, type Live, type Me, type Person, type RequirementsDoc, type SessionState, type TraceRow } from './api';
 import { AgentBadge, Apis, Build, Deploy, Prototype, useChange, type PanelProps } from './Agents';
 import { Sprints } from './Sprints';
 import { PRIORITY, kind } from './Requirements';
@@ -50,7 +50,7 @@ export function ProjectNav({ state, tab, go }: { state: PanelProps['state']; tab
           label: 'Tracking',
           items: [
             { id: 'trace', label: 'Traceability', icon: 'network', onSelect: () => go('trace') },
-            { id: 'devops', label: 'Azure DevOps', icon: 'board', badge: state.devops?.count ? <Badge tone="success">Linked</Badge> : <Badge>Not linked</Badge>, onSelect: () => go('devops') },
+            { id: 'devops', label: state.devops ? boardName(state.devops) : 'Board', icon: 'board', badge: state.devops?.count ? <Badge tone="success">Linked</Badge> : <Badge>Not linked</Badge>, onSelect: () => go('devops') },
           ],
         },
       ]}
@@ -64,7 +64,7 @@ export function Project({ state, onChange, me, requirements, tab, go }: PanelPro
   // Only the open step is drawn, so the prototype and Swagger UI load when they are needed.
   return (
     <Stack>
-      <PageHeader eyebrow={n ? `Step ${n} of ${STEPS.length}` : tab === 'trace' ? 'Traceability' : tab === 'devops' ? 'Azure DevOps' : undefined} title={state.title || 'Project'} lead={tab === 'overview' ? state.outputs?.parsed?.feature.summary : undefined} />
+      <PageHeader eyebrow={n ? `Step ${n} of ${STEPS.length}` : tab === 'trace' ? 'Traceability' : tab === 'devops' ? (state.devops ? boardName(state.devops) : 'Azure DevOps, GitLab or Jira') : undefined} title={state.title || 'Project'} lead={tab === 'overview' ? state.outputs?.parsed?.feature.summary : undefined} />
       {tab === 'overview' && <Overview state={state} onChange={onChange} me={me} go={go} />}
       {tab === 'requirements' && requirements}
       {tab === 'prototype' && <Prototype state={state} onChange={onChange} />}
@@ -198,7 +198,7 @@ function Figures({ d, live, state }: { d: RequirementsDoc; live: Live | null; st
       <StatCard label="User stories" value={d.user_stories.length}><span className="intake-muted">in {d.epics?.length ?? 0} epics</span></StatCard>
       <StatCard label="Requirements" value={d.requirements.length}><span className="intake-muted">{fr} functional, {d.requirements.length - fr} non-functional</span></StatCard>
       <StatCard label="Requirements done" value={doneReqs === undefined ? 'Not tracked' : `${doneReqs} of ${d.requirements.length}`}>
-        <span className="intake-muted">{doneReqs === undefined ? 'Send the project to Azure DevOps to track it' : 'From the work closed in DevOps'}</span>
+        <span className="intake-muted">{doneReqs === undefined ? 'Send the project to a board to track it' : `From the work closed in ${boardName(state.devops)}`}</span>
       </StatCard>
       <StatCard label="Points done" value={m ? `${m.points_total - m.points_left} of ${m.points_total}` : 'Not tracked'}><span className="intake-muted">{m?.velocity ? `Velocity ${m.velocity} a sprint` : 'Velocity not known yet'}</span></StatCard>
       <StatCard label="Tests" value={d.test_plan?.length ?? 0}><span className="intake-muted">{tests.length ? `${tests.filter((x) => x.status === 'passed').length} passed in the code so far` : 'Written before the code'}</span></StatCard>
@@ -252,7 +252,7 @@ function FlowGraph({ d, live, state }: { d: RequirementsDoc; live: Live | null; 
       <CardHead title="The product at a glance" level={2} />
       <CardBody>
         <Stack>
-          <p className="intake-muted">Green: done. Yellow: in progress. Grey: not started.{live?.items ? ' From Azure DevOps.' : state.board ? ' From the sprint board.' : ' Nothing has started yet.'} Open an epic to see its user stories, and a story to see its requirements.</p>
+          <p className="intake-muted">Green: done. Yellow: in progress. Grey: not started.{live?.items ? ` From ${boardName(state.devops)}.` : state.board ? ' From the sprint board.' : ' Nothing has started yet.'} Open an epic to see its user stories, and a story to see its requirements.</p>
           <Tree root={root} label={`${d.feature.title}: ${epics.length} epics`} />
         </Stack>
       </CardBody>
@@ -288,7 +288,7 @@ function Downloads({ state }: { state: SessionState }) {
             <LinkButton variant="primary" iconLeft="download" href={reportUrl(state.id, parts, level, 'docx')} aria-disabled={!parts.length}>Word document</LinkButton>
             <LinkButton iconLeft="download" href={reportUrl(state.id, parts, level, 'pptx')} aria-disabled={!parts.length}>PowerPoint slides</LinkButton>
           </Cluster>
-          <p className="intake-muted">{state.devops?.count ? 'Progress comes from Azure DevOps, as it is now.' : 'Send the project to Azure DevOps to include progress and traceability.'}</p>
+          <p className="intake-muted">{state.devops?.count ? `Progress comes from ${boardName(state.devops)}, as it is now.` : 'Send the project to Azure DevOps, GitLab or Jira to include progress and traceability.'}</p>
         </Stack>
       </CardBody>
     </Card>

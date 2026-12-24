@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Alert, AutoGrid, Badge, Button, Card, CardBody, CardHead, Cluster, Dialog, Progress, SegmentedControl, SelectField, Stack, StatCard, Table, TextAreaField } from '@sit-canvas/react';
-import { api, type Board, type CardItem, type LiveSprint, type SessionState, type Sprint } from './api';
+import { api, boardName, type Board, type CardItem, type LiveSprint, type SessionState, type Sprint } from './api';
 import { AgentPanel, Files, useChange, type PanelProps } from './Agents';
 import { ProjectFields, readProject } from './ProjectFields';
 import { LiveBoard } from './DevOps';
@@ -50,7 +50,7 @@ export function Sprints({ state, onChange }: PanelProps) {
         <LiveBoard state={state} onChange={onChange} below={(live) => <LiveSprints sprints={live.metrics?.sprints ?? []} />} />
       ) : board && (
         <>
-          {state.devops && <Alert tone="info" title="This project is linked to Azure DevOps">Send it from the Azure DevOps page. Then this board shows the work as it is in DevOps.</Alert>}
+          {state.devops && <Alert tone="info" title={`This project is linked to ${boardName(state.devops)}`}>Send it from the {boardName(state.devops)} page. Then this board shows the work as it is in {boardName(state.devops)}.</Alert>}
           <BoardView board={board} state={state} onChange={onChange} />
         </>
       )}

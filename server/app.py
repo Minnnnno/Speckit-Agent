@@ -38,11 +38,13 @@ from xml.etree import ElementTree
 
 import agents
 import board
+import boards
 import claude
 import contracts
 import devops
 import mirror
 import office
+import package
 import tracker
 from deploy import DeployError
 from devops import DevOpsError
@@ -69,6 +71,7 @@ LOCAL_ONLY = HOST in ("127.0.0.1", "localhost") and not PUBLIC_URL
 accounts = Accounts(HOME / "data", code_needed=not LOCAL_ONLY)
 devops_link = tracker.Tracker(HOME / "data", LOCAL_ONLY)
 PAGE = 12  # projects on one page of the list
+RECENT = 8  # projects on the Recent tab
 REQUIREMENT_FILES = ("requirements.md", "requirements.json", "epics.md", "user-stories.md", "technical-stories.md", "test-plan.md")
 SPEC_TOOLS = "Read,Write,Edit,Glob,Grep,PowerShell,Skill,Bash(powershell:*),Bash(pwsh:*)"
 
@@ -252,7 +255,7 @@ class Session:
         # Older intakes do not have these yet.
         for key, value in {"owner": None, "members": [], "project": board.clean_project({}), "version": 1 if self.data["outputs"] else 0,
                            "approvals": {}, "agents": {}, "api_index": None, "api_status": {}, "board": None, "cost_base": 0.0,
-                           "devops": None, "category": "", "edits": []}.items():
+                           "devops": None, "category": "", "edits": [], "archived": None}.items():
             self.data.setdefault(key, value)
         self.project = self.ws / "project"  # the folder the agents share
         self.procs: dict = {}
@@ -277,6 +280,36 @@ class Session:
         if self.data["owner"] is None:
             return accounts.users[username]["admin"]
         return username == self.data["owner"] or username in self.data["members"]
+
+    def can_manage(self, username: str) -> bool:
+        """Only the person who made a project archives or deletes it. The administrator may too."""
+        return username == self.data["owner"] or accounts.users[username]["admin"]
+
+    def archive(self, by: str, archived: bool):
+        with self.mutex:
+            if not self.can_manage(by):
+                raise ValueError("Only the person who made this project can archive it.")
+            self.data["archived"] = {"at": now(), "by": by} if archived else None
+            self.save()
+
+    def delete(self, by: str):
+        """Removes the project and all its files for good. Refused while something runs or a sandbox is still up."""
+        with self.mutex:
+            if not self.can_manage(by):
+                raise ValueError("Only the person who made this project can delete it.")
+            running = self.data["status"] == "running" or any(a.get("status") == "running" for a in self.data["agents"].values()) \
+                or ((self.data.get("devops") or {}).get("sync") or {}).get("status") == "running"
+            if running:
+                raise ValueError("Something is still running in this project. Wait for it to finish, or stop it, then delete.")
+            sandbox = (self.data["agents"].get("deploy") or {}).get("deployment")
+            if sandbox and sandbox.get("target") != "html":
+                raise ValueError("This project still has a sandbox running. Remove it on the Deploy step first, so it stops costing money.")
+            with Session.lock:
+                Session.all.pop(self.id, None)
+            gone = self.dir.with_name(f".deleted-{self.id}")
+            os.replace(self.dir, gone)  # out of the list at once, even if a file is still open
+            shutil.rmtree(gone, ignore_errors=True)
+        devops_link.forget(self)
 
     def people(self) -> set[str]:
         return {self.data["owner"], *self.data["members"]} - {None}
@@ -818,6 +851,16 @@ class Handler(BaseHTTPRequestHandler):
             if not token or not secrets.compare_digest(token, m.group(2)):
                 return self.fail("Not found", 404)
             return self.file(s.project / "prototype" / "site" / (m.group(3) or "index.html"), policy=PREVIEW_POLICY)
+        m = re.fullmatch(r"/package/([\w-]+)/([\w-]{20,})/(.*)", path)
+        if m:  # the clickable HTML package, sandboxed like the prototype, with the same kind of key
+            s = Session.get(m.group(1))
+            token = ((s.data["agents"].get("deploy") or {}).get("package") or {}).get("token") if s else None
+            if not token or not secrets.compare_digest(token, m.group(2)):
+                return self.fail("Not found", 404)
+            f = (s.dir / "package" / (unquote(m.group(3)) or "index.html")).resolve()
+            if not f.is_relative_to((s.dir / "package").resolve()):
+                return self.fail("Not found", 404)
+            return self.file(f, policy=PREVIEW_POLICY)
         if path == "/api/health":
             return self.send_json({"ok": True, "dictation": speech.available})
         self.user = accounts.who(self.token())
@@ -835,7 +878,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(devops_link.me(self.user))
             if path == "/api/devops/projects":
                 try:
-                    return self.send_json({"projects": devops_link.projects(self.user, parse_qs(u.query).get("org", [""])[0])})
+                    qs = parse_qs(u.query)
+                    return self.send_json({"projects": devops_link.projects(self.user, qs.get("org", [""])[0], qs.get("tool", ["azure"])[0])})
                 except DevOpsError as e:
                     return self.fail(str(e), 400)
             m = re.fullmatch(r"/api/sessions/([\w-]+)(/.*)?", path)
@@ -851,35 +895,48 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(str(e), 502)
 
     def list_sessions(self, query: dict) -> dict:
-        """One page of the projects this person can see, newest first, with a search and a category."""
+        """One page of the projects this person can see, with a search and a category. Three views: recent (the last
+        changed, not archived), all (not archived, newest first) and archived."""
         text = (query.get("q") or [""])[0].strip().lower()[:80]
         category = (query.get("category") or [""])[0]
+        view = (query.get("view") or ["all"])[0]
         try:
             page = max(1, int((query.get("page") or ["1"])[0]))
         except ValueError:
             page = 1
-        items, categories = [], set()
-        for f in sorted(SESSIONS.glob("*/state.json"), reverse=True):
+        items, categories, counts = [], set(), {"recent": 0, "all": 0, "archived": 0}
+        files = sorted(SESSIONS.glob("*/state.json"), reverse=True)
+        if view == "recent":
+            files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+        for f in files:
             s = Session.get(f.parent.name)
             if not s or not s.visible_to(self.user):
                 continue
             d = s.data
+            counts["archived" if d.get("archived") else "all"] += 1
+            if bool(d.get("archived")) != (view == "archived"):
+                continue
             if d.get("category"):
                 categories.add(d["category"])
             if category and d.get("category") != category or text and text not in (d.get("title") or "").lower():
                 continue
             items.append(s)
+        counts["recent"] = min(RECENT, counts["all"])
+        if view == "recent":
+            items = items[:RECENT]
         pages = max(1, -(-len(items) // PAGE))
         page = min(page, pages)
 
         def row(s):
             d = s.data
-            item = {k: d.get(k) for k in ("id", "title", "created", "status", "stage", "mode", "auto", "category")}
-            return {**item, "files": [x["name"] for x in d["documents"]], "devops": bool(d.get("devops")),
+            item = {k: d.get(k) for k in ("id", "title", "created", "status", "stage", "mode", "auto", "category", "archived")}
+            changed = datetime.fromtimestamp((s.dir / "state.json").stat().st_mtime).isoformat(timespec="seconds")
+            return {**item, "files": [x["name"] for x in d["documents"]], "devops": bool(d.get("devops")), "changed": changed,
+                    "board": (d.get("devops") or {}).get("tool", "azure") if d.get("devops") else None, "mine": s.can_manage(self.user),
                     "answers": sum(a.get("state", "closed") == "closed" for a in d["decisions"])}
 
         return {"sessions": [row(s) for s in items[(page - 1) * PAGE:page * PAGE]], "total": len(items), "page": page, "pages": pages,
-                "categories": sorted(categories, key=str.lower)}
+                "categories": sorted(categories, key=str.lower), "counts": counts, "view": view}
 
     def get_session(self, s: Session, rest: str):
         if not rest:
@@ -909,6 +966,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.mock(s, rest)
         if rest == "/code.zip":
             return self.code_zip(s)
+        if rest == "/package.zip":
+            folder = s.dir / "package"
+            if not ((s.data["agents"].get("deploy") or {}).get("package") and (folder / "index.html").exists()):
+                return self.fail("There is no HTML package yet.", 404)
+            name = re.sub(r"[^A-Za-z0-9]+", "-", s.data["title"] or "app").strip("-")[:40] or "app"
+            return self.send_file(package.zip_bytes(folder, f"{name}-html"), "application/zip", download=f"{name}-html-package.zip")
         return self.fail("Not found", 404)
 
     def report(self, s: Session, query: dict):
@@ -916,7 +979,7 @@ class Handler(BaseHTTPRequestHandler):
         if not (s.data.get("outputs") or {}).get("parsed"):
             return self.fail("The requirements are not ready yet.", 404)
         live = None
-        if s.data.get("devops") and devops_link.creds.can(self.user, s.data["devops"]["org"]):
+        if devops_link.can(self.user, s.data.get("devops")):
             try:
                 live = devops_link.live(s, self.user)
             except DevOpsError:
@@ -1002,6 +1065,7 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/sessions/([\w-]+)(/.+)", u.path)
             s = self.session(m.group(1)) if m else None
             if not s:
+                self.read_body()  # read it anyway, or Windows may cut the connection before the answer arrives
                 return self.fail("Not found", 404)
             if m.group(2).startswith("/mock/"):
                 self.read_body()
@@ -1013,7 +1077,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(devops_link.change(s, self.user, str(body.get("key")), body.get("change") or {}))
             if not self.change_session(s, m.group(2), self.read_json()):
                 return self.fail("Not found", 404)
-            return self.send_json(s.public())
+            return self.send_json({"deleted": s.id} if m.group(2) == "/delete" else s.public())
         except (ValueError, SpeechError, DevOpsError, DeployError) as e:
             return self.fail(str(e))
         except Exception as e:  # noqa: BLE001
@@ -1022,7 +1086,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_to_devops(self, s: Session):
         """When the project is in DevOps, a change in the app goes there too. If it cannot, the DevOps page says so."""
-        if s.data.get("devops") and devops_link.creds.can(self.user, s.data["devops"]["org"]):
+        if devops_link.can(self.user, s.data.get("devops")):
             try:
                 devops_link.push(s, self.user, ("items",))
             except DevOpsError:
@@ -1031,9 +1095,9 @@ class Handler(BaseHTTPRequestHandler):
     def devops_settings(self, path: str, body: dict):
         """Each person's own DevOps organisations. Their DevOps permissions decide what they can do there."""
         if path == "/api/devops/connect":
-            return self.send_json(devops_link.connect(self.user, body.get("org"), body.get("token")))
+            return self.send_json(devops_link.connect(self.user, body.get("org"), body.get("token"), str(body.get("tool") or "azure"), str(body.get("email") or "")))
         if path == "/api/devops/disconnect":
-            devops_link.creds.disconnect(self.user, body.get("org") or None)
+            devops_link.disconnect(self.user, body.get("org") or None, str(body.get("tool") or "azure"))
             return self.send_json(devops_link.me(self.user))
         return self.fail("Not found", 404)
 
@@ -1059,6 +1123,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def change_session(self, s: Session, action: str, body: dict) -> bool:
         """Returns False if there is no such action."""
+        if action == "/delete":
+            s.delete(self.user)
+            return True
+        if action == "/archive":
+            s.archive(self.user, bool(body.get("archived", True)))
+            return True
+        if action == "/package/remove":
+            agents.remove_package(s)
+            return True
         if action == "/deploy/remove":
             agents.remove_deployment(s, body)
             return True
@@ -1091,7 +1164,7 @@ class Handler(BaseHTTPRequestHandler):
                 s.data["category"] = " ".join(str(body.get("category") or "").split())[:40]
                 s.save()
             elif action == "/devops/link":
-                devops_link.link(s, self.user, str(body.get("org") or ""), str(body.get("project") or ""), bool(body.get("create")))
+                devops_link.link(s, self.user, str(body.get("org") or ""), str(body.get("project") or ""), bool(body.get("create")), str(body.get("tool") or "azure"))
             elif action == "/devops/unlink":
                 devops_link.unlink(s)
             elif action == "/devops/push":
@@ -1144,14 +1217,23 @@ def after_agent(s: Session, name: str, by: str):
 
 
 def devops_mcp(s: Session, by: str):
-    """Microsoft's Azure DevOps MCP server for the sprint agent, with the sign-in of the person who ran it."""
+    """The board's own MCP server for the sprint agent, with the sign-in of the person who ran it: Microsoft's for Azure
+    DevOps, Atlassian's for Jira. Returns (config file, environment, tools it may use, board name), or None. GitLab's MCP
+    server signs in only through a browser, so the agent cannot use it; the app sends the work to GitLab itself."""
     d, node = s.data.get("devops"), agents.find_node()
-    if not d or not node or not devops_link.creds.can(by, d["org"]):
+    if not devops_link.can(by, d):
         return None
+    tool = d.get("tool", "azure")
     try:
-        return devops.mcp_config(d["org"], d["project"], s.dir, node, devops_link.creds.header(by, d["org"]))
+        if tool == "azure" and node:
+            f, env = devops.mcp_config(d["org"], d["project"], s.dir, node, devops_link.creds.header(by, d["org"]))
+            return f, env, devops.MCP_READ_TOOLS, f"Azure DevOps project {d['project']}"
+        if tool == "jira":
+            f, env = boards.jira_mcp_config(devops_link.of(by, d), s.dir)
+            return f, env, boards.JIRA_READ_TOOLS, f"Jira project {d['project']} on {d['org']}"
     except DevOpsError:
         return None
+    return None
 
 
 class Server(ThreadingHTTPServer):

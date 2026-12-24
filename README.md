@@ -134,9 +134,9 @@ The names are kept in `data/cloud.json`, which is not in git. Secrets (the regis
 
 **In the cloud:** dictation is off (no whisper.cpp), and the Deploy step cannot use Docker. The Canvas agent is not included.
 
-## Azure DevOps
+## The board: Azure DevOps, GitLab or Jira
 
-Azure DevOps is the only board. The app creates and updates the work there, and people move, assign and close it either in DevOps or on the app's Sprints page.
+Each project's work goes to one board: **Azure DevOps** or **GitLab** (both used at SIT), or **Jira** (common in industry). The app creates and updates the work there, and people move, assign and close it either on the board or on the app's Sprints page. The overview, the Sprints page and traceability read it back the same way for all three. The rest of this section is about Azure DevOps; *GitLab and Jira* below says what differs.
 
 **Each person** connects their own DevOps organisations, on a project's Azure DevOps page or when starting a project: the organisation's link and a personal access token. A token made for *All accessible organizations* works everywhere, and the app then finds every organisation the person is in. Scopes: Work Items (read and write), Project and Team (read, write and manage, to make new projects), Code, Wiki and Test Management (read and write). The app keeps tokens encrypted with Windows DPAPI in `data/devops-tokens.json`, one per person and organisation, and never shows them again. Changes then show in DevOps under that person's name. When the app runs only on your own computer, it can use your Azure CLI sign-in (`az login`) instead.
 
@@ -165,9 +165,34 @@ Everything carries the tag `software-factory`. The app sends only what changed s
 
 **Test plans** need the Test Plans licence (Basic + Test Plans, or Visual Studio Enterprise). Without it, DevOps refuses the test plan and the test cases are still there as work items.
 
+### GitLab and Jira
+
+Each person connects their own site on the board page (or when starting a project): for **GitLab**, the site (gitlab.com or SIT's own) and a personal access token with the `api` scope; for **Jira Cloud**, the site (`https://<team>.atlassian.net`), their Atlassian email and an API token. Tokens are kept encrypted in `data/board-tokens.json`. The app only calls public `https` addresses, never one inside its own network.
+
+| In the app | GitLab | Jira |
+|---|---|---|
+| Epic | Issue, label `Epic` | Epic |
+| User story | Issue, label `User story`, linked to its epic | Story, under its epic |
+| FR and NFR | Issue, labels `Requirement` and `FR` or `NFR`, linked to its stories | Task, labels `requirement` and `fr` or `nfr`, linked to its stories |
+| Task | Issue, label `Task`, linked to its story | Sub-task of its story (Task if it has none) |
+| Test | Issue, label `Test case`, linked to its story and requirements | Task, label `test-case`, linked the same way |
+| Sprints | Milestones `Sprint N` | Sprints on the project's Scrum board |
+| Points | Label `Points::N` | The Story points field |
+| In progress | Label `Doing` | A status in the *In progress* category |
+| Traceability | Wiki page *Software-Factory/Traceability* | (none: Jira has no wiki) |
+| Project files | Branch `software-factory` | (none: Jira has no repository) |
+
+The app makes new GitLab projects (private, in the person's own namespace). It does not make Jira projects, because that needs a Jira administrator: make a Scrum project in Jira, then choose it. Neither has a test plan, so the test cases are issues.
+
+**MCP:** the sprint agent reads Jira through Atlassian's own Rovo MCP server, with the person's API token, read-only tools only. The Jira site's administrator must allow API tokens for it; if not, the agent plans without it. GitLab's own MCP server signs in only through a browser, so an agent running on its own cannot use it yet. The app writes to GitLab through its REST API instead, which covers the same work.
+
+**Tested:** the GitLab and Jira code is checked with unit tests and stand-in replies, and the sign-in errors against gitlab.com and atlassian.net. It has not yet been tried end to end against a real GitLab or Jira project.
+
 ## Deploy to a sandbox
 
-The deploy agent packs the production code into one container on port 8080, with made-up data, and writes `deploy/Dockerfile`, `deploy/deploy.json` and `deploy/README.md`. The app then builds it and runs it on one of:
+**A clickable HTML package** is the quickest way for people to try the app. The app bundles the production frontend into plain web pages with esbuild (`ui/build_package.mjs`), the same way it builds the prototype, so no code the agents wrote runs while it is built. A small stand-in (`stand-in.js`) answers every API call in the browser with the example data from the experience API contract. The page gives a link that anyone can open without signing in (until someone presses *Remove the package*), and a zip whose `index.html` opens straight from disk. **Limits:** there is no server and no database, so every screen shows the contract's example data, nothing anyone types is saved, and there is no sign-in or connection to SIT systems. If the frontend uses packages other than React and SIT Canvas, the package holds the clickable prototype instead and says so.
+
+For the whole app, frontend and backend, the deploy agent packs the production code into one container on port 8080, with made-up data, and writes `deploy/Dockerfile`, `deploy/deploy.json` and `deploy/README.md`. The app then builds it and runs it on one of:
 - **Docker Desktop** on this computer. Free. Docker Desktop must be running.
 - **Azure Container Apps**, with a service principal (tenant, client ID, secret, subscription) that the person enters.
 - **AWS App Runner**, with an access key the person enters. Needs the AWS CLI.
@@ -176,9 +201,11 @@ Cloud credentials are used for that run only. They are never written to disk or 
 
 ## Overview, graphs and documents
 
-The project overview shows figures (stories, requirements done, points done, tests, open questions) and a flowchart of the product. Open an epic to see its stories. The Traceability page shows, for each requirement, its stories, the work done in DevOps and its tests, with a graph for each epic. Graphs use [Mermaid](https://mermaid.js.org/) 11 (MIT), copied into `ui/vendor/mermaid` by `setup.ps1` and checked against its published hash.
+The project overview shows figures (stories, requirements done, points done, tests, open questions) and a diagram of the product. The Traceability page shows, for each requirement, its stories, the work done on the board and its tests. Both diagrams are boxes, coloured by status, that open and close with a click, drawn with [Apache ECharts](https://echarts.apache.org/) 6 (Apache-2.0), copied into `ui/vendor/echarts` by `setup.ps1` and checked against its published hash.
 
-**Download a document** on the overview: choose the parts, then *Summary* (for management) or *Full detail*, then Word or PowerPoint. `server/office.py` writes the files with no extra libraries.
+**The project list** has three tabs: *Recent projects* (the last changed), *All projects* and *Archived projects*. The person who made a project (or the administrator) can archive it, restore it, or delete it for good, each after a confirmation. Delete is refused while something runs, or while a sandbox in the cloud is still up, so it stops costing money first.
+
+**Download a document** on the overview: choose the parts, then *Summary* (for management) or *Full detail*, then Word or PowerPoint. Each part is a picture first: number tiles and the steps, one page with the objective, the epics in boxes and each epic's user journey in points under its box, then a page per epic (the epic on top, its user journey, then its functional requirements), requirements by kind and status, test results, a sprint timeline, traceability and question cards. The charts are real Office charts that can be edited. *Full detail* adds an appendix with every story, requirement and test as tables. Text is sized to fit, so nothing runs off a slide. The layout is fixed in code, so every project's file looks the same. The objective comes from the `objective` the requirements agent writes (one sentence for managers), or the feature summary for older projects. `server/office.py` writes the files with no extra libraries.
 
 **Edits:** on the Requirements page, people can change, add or remove a user story or requirement. Each edit makes a new version, names who made it, sends the change to DevOps and marks later steps as out of date. Edits are kept when the requirements agent runs again.
 
@@ -235,7 +262,7 @@ The detailed test results are kept outside this repository.
 - **It listens on 127.0.0.1 only**, so other computers cannot reach it until it is hosted (see below).
 - **The requirements agent can run PowerShell**, because Spec Kit's scripts need it. Only upload documents you trust.
 - **Production code needs an engineer's review** and the security vendor's test. The test results shown are the agent's own report.
-- **Velocity and burndown** come from what people close in Azure DevOps. There is no measured velocity until a sprint is finished.
+- **Velocity and burndown** come from what people close on the board (Azure DevOps, GitLab or Jira). There is no measured velocity until a sprint is finished.
 - **Uploads and specs stay on this machine**, in `sessions/`. The text is sent to Anthropic through Claude Code, so do not upload documents that cannot go to a cloud model under SIT policy.
 - **Each intake costs money**: US$1.50 to US$2 for a detailed interview with Sonnet 5.5 in testing. The screen shows Claude Code's own estimate.
 - **Accessibility:** the UI uses SIT Canvas components but has not had the full SIT Canvas test pass (axe, keyboard, 200% zoom). I checked it only with headless Chrome screenshots.

@@ -40,11 +40,13 @@ export function AgentBadge({ agent }: { agent: Agent }) {
 }
 
 /** The same controls for every agent: what it does, run, stop, progress, problems and approval. */
-export function AgentPanel({ state, onChange, name, title, lead, runLabel, options, optionsForm, runDisabled, afterRun, approval, children }: PanelProps & {
+export function AgentPanel({ state, onChange, name, title, lead, runLabel, againLabel, options, optionsForm, runDisabled, afterRun, approval, children }: PanelProps & {
   name: AgentName;
   title: string;
   lead: string;
   runLabel: string;
+  /** The button once the agent has run. */
+  againLabel?: string;
   options?: Record<string, unknown>;
   optionsForm?: ReactNode;
   runDisabled?: boolean;
@@ -87,7 +89,7 @@ export function AgentPanel({ state, onChange, name, title, lead, runLabel, optio
                 {optionsForm}
                 <Cluster>
                   <Button variant={done && !agent.out_of_date.length ? 'secondary' : 'primary'} disabled={busy || runDisabled} onClick={() => void run(() => api.runAgent(state.id, name, options)).then((ok) => ok && afterRun?.())}>
-                    {agent.status === 'not started' ? runLabel : 'Run the agent again'}
+                    {agent.status === 'not started' ? runLabel : againLabel ?? 'Run the agent again'}
                   </Button>
                   {approval && done && !agent.approved && !agent.out_of_date.length && (
                     <Button variant="primary" iconLeft="check" disabled={busy} onClick={() => void run(() => api.approve(state.id, name))}>{approval}</Button>
@@ -299,6 +301,7 @@ export function Build({ state, onChange, stacks }: PanelProps & { stacks: Me['st
 /* ---------------------------------------------------------------- deploy */
 
 const TARGETS = [
+  { id: 'html', label: 'A clickable HTML package', help: 'Free and quick. Web pages that open in any browser, with no server: share the link or the zip. There is no database, so it shows example data and saves nothing.' },
   { id: 'docker', label: 'Docker Desktop on this computer', help: 'Free. Only people on this computer can open it.' },
   { id: 'azure', label: 'Azure Container Apps', help: 'Anyone with the address can open it. Costs a little in your Azure subscription while it runs.' },
   { id: 'aws', label: 'AWS App Runner', help: 'Anyone with the address can open it. Costs a little in your AWS account while it runs. Needs Docker and the AWS CLI on this computer.' },
@@ -308,6 +311,7 @@ const FIELDS: Record<string, Array<[string, string, boolean, string?]>> = {
     ['subscription_id', 'Subscription ID', false], ['region', 'Region', false, 'For example southeastasia']],
   aws: [['access_key_id', 'Access key ID', false], ['secret_access_key', 'Secret access key', true], ['region', 'Region', false, 'For example ap-southeast-1']],
   docker: [],
+  html: [],
 };
 
 function Credentials({ target, values, onChange }: { target: string; values: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
@@ -327,7 +331,9 @@ function Credentials({ target, values, onChange }: { target: string; values: Rec
 export function Deploy({ state, onChange }: PanelProps) {
   const agent = state.agents.deploy;
   const last = agent.options?.target as string | undefined;
-  const [target, setTarget] = useState<string>(last ?? 'docker');
+  const [target, setTarget] = useState<string>(last ?? 'html');
+  const html = target === 'html';
+  const cloud = target === 'azure' || target === 'aws';
   const [creds, setCreds] = useState<Record<string, string>>({});
   const [costOk, setCostOk] = useState(false);
   const [reuse, setReuse] = useState(agent.status === 'done' || agent.status === 'error');
@@ -339,10 +345,11 @@ export function Deploy({ state, onChange }: PanelProps) {
         onChange={onChange}
         name="deploy"
         title="Deploy to a sandbox"
-        lead="Packs the production code into one container and starts it, with made-up data, so people can try the real app. It is a sandbox, not production: there is no real database, sign-in or connection to SIT systems."
-        runLabel="Deploy"
-        options={{ target, credentials: target === 'docker' ? undefined : creds, cost_ok: costOk, reuse }}
-        runDisabled={!filled || (target !== 'docker' && !costOk)}
+        lead="Lets people try the real app with made-up data. A clickable HTML package is the quickest: the screens only, with example data and no database. A container runs the whole app, frontend and backend, in a sandbox. Neither is production: there is no real database, sign-in or connection to SIT systems."
+        runLabel={html ? 'Make the package' : 'Deploy'}
+        againLabel={html ? 'Make the package' : undefined}
+        options={{ target, credentials: cloud ? creds : undefined, cost_ok: costOk, reuse }}
+        runDisabled={!filled || (cloud && !costOk)}
         afterRun={() => setCreds({})}
         optionsForm={
           <Stack>
@@ -350,8 +357,13 @@ export function Deploy({ state, onChange }: PanelProps) {
               {TARGETS.map((t) => <Radio key={t.id} name="target" label={`${t.label}. ${t.help}`} checked={target === t.id} onChange={() => setTarget(t.id)} />)}
             </Fieldset>
             <Credentials target={target} values={creds} onChange={setCreds} />
-            {target !== 'docker' && <Checkbox label="I understand that this may cost money in my cloud account until I remove the sandbox." checked={costOk} onChange={(e) => setCostOk(e.target.checked)} />}
-            {(agent.status === 'done' || agent.status === 'error') && (
+            {html && (
+              <Alert tone="info" title="What the HTML package cannot do">
+                It has no server and no database. Every screen shows the example data from the API contract, and nothing anyone types is saved. Use it to click through the screens, not to test data.
+              </Alert>
+            )}
+            {cloud && <Checkbox label="I understand that this may cost money in my cloud account until I remove the sandbox." checked={costOk} onChange={(e) => setCostOk(e.target.checked)} />}
+            {!html && (agent.status === 'done' || agent.status === 'error') && (
               <Checkbox label="Use the container files the agent already wrote (quicker, no cost for Claude). Untick this if the code changed." checked={reuse} onChange={(e) => setReuse(e.target.checked)} />
             )}
           </Stack>
@@ -359,8 +371,36 @@ export function Deploy({ state, onChange }: PanelProps) {
       >
         <Files state={state} files={[['deploy/README.md', 'What runs, and what to change before it holds real data'], ['deploy/Dockerfile', 'How the container is built']]} />
       </AgentPanel>
+      {agent.package && <PackageCard state={state} onChange={onChange} />}
       {agent.deployment && <Sandbox state={state} onChange={onChange} />}
     </Stack>
+  );
+}
+
+function PackageCard({ state, onChange }: PanelProps) {
+  const pkg = state.agents.deploy.package!;
+  const { busy, run, alert } = useChange(onChange);
+  const url = `/package/${state.id}/${pkg.token}/`;
+  return (
+    <Card>
+      <CardHead title="The clickable HTML package" level={3} actions={<Badge tone="success">Ready</Badge>} />
+      <CardBody>
+        <Stack>
+          {alert}
+          <p>
+            {pkg.source === 'production' ? 'The production frontend, as plain web pages.' : 'The clickable prototype, as plain web pages.'} Made{' '}
+            {new Date(pkg.made).toLocaleString('en-SG', { dateStyle: 'medium', timeStyle: 'short' })}. Make it again after the code changes.
+          </p>
+          <Cluster>
+            <LinkButton variant="primary" href={url} target="_blank" rel="noreferrer" iconRight="arrow-right">Open it</LinkButton>
+            <LinkButton href={`/api/sessions/${state.id}/package.zip`} iconLeft="download">Download the zip</LinkButton>
+            <Button variant="quiet" disabled={busy} onClick={() => void run(() => api.removePackage(state.id))}>Remove the package</Button>
+          </Cluster>
+          <ul className="intake-list">{pkg.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+          <p className="intake-muted">Anyone with the link can open it, without signing in. Remove the package to turn the link off.</p>
+        </Stack>
+      </CardBody>
+    </Card>
   );
 }
 

@@ -195,6 +195,46 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.call("GET", f"/api/sessions/{sid}/project/requirements.json", cookie=self.ann)[0], 200)
         self.assertEqual(self.call("GET", f"/preview/{sid}/{'x' * 32}/index.html")[0], 404)
 
+    def test_archive_restore_and_delete(self):
+        sid, _ = self.finished_project()
+        other = self.call("POST", "/api/sessions", {"title": "Second"}, self.ann)[1]["id"]
+        self.call("POST", f"/api/sessions/{sid}/share", {"username": "bob"}, self.ann)
+        views = lambda who: {v: [x["id"] for x in self.call("GET", f"/api/sessions?view={v}", cookie=who)[1]["sessions"]] for v in ("recent", "all", "archived")}
+        self.assertEqual(sorted(views(self.ann)["all"]), sorted([sid, other]))
+        self.assertEqual(self.call("POST", f"/api/sessions/{sid}/archive", {"archived": True}, self.bob)[0], 400)  # only the person who made it
+        self.assertEqual(self.call("POST", f"/api/sessions/{sid}/archive", {"archived": True}, self.ann)[0], 200)
+        self.assertEqual(views(self.ann), {"recent": [other], "all": [other], "archived": [sid]})
+        self.assertEqual(views(self.bob)["archived"], [sid])  # for everyone it is shared with
+        counts = self.call("GET", "/api/sessions?view=all", cookie=self.ann)[1]["counts"]
+        self.assertEqual(counts, {"recent": 1, "all": 1, "archived": 1})
+        self.call("POST", f"/api/sessions/{sid}/archive", {"archived": False}, self.ann)
+        self.assertEqual(views(self.ann)["archived"], [])
+        self.assertEqual(self.call("POST", f"/api/sessions/{sid}/delete", {}, self.bob)[0], 400)
+        s = app.Session.get(sid)
+        s.data["agents"]["deploy"] = {"status": "done", "deployment": {"target": "docker", "url": "http://localhost:8081", "name": "x"}}
+        self.assertIn("sandbox", self.call("POST", f"/api/sessions/{sid}/delete", {}, self.ann)[1]["error"])
+        s.data["agents"]["deploy"]["deployment"] = None
+        self.assertEqual(self.call("POST", f"/api/sessions/{sid}/delete", {}, self.ann)[1], {"deleted": sid})
+        self.assertEqual(self.call("GET", f"/api/sessions/{sid}", cookie=self.ann)[0], 404)
+        self.assertFalse((app.SESSIONS / sid).exists())
+        self.assertEqual(views(self.ann)["all"], [other])
+
+    def test_html_package_needs_its_key(self):
+        sid, s = self.finished_project()
+        (s.dir / "package").mkdir()
+        (s.dir / "package" / "index.html").write_text("<p>hi</p>", encoding="utf-8")
+        (s.dir / "state.json").exists()
+        self.assertEqual(self.call("GET", f"/package/{sid}/{'x' * 32}/")[0], 404)
+        s.data["agents"]["deploy"] = {"status": "done", "package": {"token": "k" * 32, "source": "production", "notes": [], "made": "2026-12-22T10:00:00"}}
+        s.save()
+        status, body, _ = self.call("GET", f"/package/{sid}/{'k' * 32}/")
+        self.assertEqual((status, body), (200, b"<p>hi</p>"))
+        for bad in ("..%2Fstate.json", "../state.json", "%2E%2E/state.json"):
+            self.assertEqual(self.call("GET", f"/package/{sid}/{'k' * 32}/{bad}")[0], 404, bad)
+        status, body, _ = self.call("GET", f"/api/sessions/{sid}/package.zip", cookie=self.ann)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.call("GET", f"/api/sessions/{sid}/package.zip", cookie=self.bob)[0], 404)
+
     def test_wrong_passwords_are_limited(self):
         for _ in range(5):
             self.assertIn("not right", self.call("POST", "/api/sign-in", {"username": "bob", "password": "wrong"})[1]["error"])

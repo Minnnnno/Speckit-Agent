@@ -1,7 +1,9 @@
-"""Connects the app's projects to Azure DevOps: link a project, send the work, read it back, and make changes.
+"""Connects the app's projects to a board: Azure DevOps, GitLab or Jira. Link a project, send the work, read it back,
+and make changes.
 
-The work itself (requirements, stories, tasks, tests, sprints) lives in DevOps. The app keeps only which DevOps work item
-is which of ours, in the project's state under "devops". Every call uses the signed-in person's own DevOps sign-in.
+The work itself (requirements, stories, tasks, tests, sprints) lives on the board. The app keeps only which board item
+is which of ours, in the project's state under "devops" (with "tool": azure, gitlab or jira). Every call uses the
+signed-in person's own sign-in for that board.
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 import board
+import boards
 import devops
 from devops import DevOpsError
 
@@ -29,21 +32,46 @@ def now() -> str:
 class Tracker:
     def __init__(self, data_folder: Path, local_only: bool):
         self.creds = devops.Credentials(data_folder, local_only)
+        self.boards = boards.Credentials(data_folder)
         self.cache: dict[tuple[str, str], tuple[float, dict]] = {}
         self.lock = threading.Lock()
 
-    def client(self, user: str, org: str) -> devops.Client:
+    def client(self, user: str, org: str, tool: str = "azure"):
         if not org:
-            raise DevOpsError("Choose the DevOps organisation first.")
+            raise DevOpsError("Choose the DevOps organisation first." if tool == "azure" else f"Choose the {boards.TOOLS[tool]} site first.")
+        if tool != "azure":
+            return self.boards.client(user, tool, org)
         return devops.Client(org, self.creds.header(user, org))
 
+    def of(self, user: str, d: dict):
+        return self.client(user, d["org"], d.get("tool", "azure"))
+
+    def can(self, user: str, d: dict | None) -> bool:
+        """Whether this person can reach the board of a linked project."""
+        if not d:
+            return False
+        tool = d.get("tool", "azure")
+        return self.creds.can(user, d["org"]) if tool == "azure" else self.boards.can(user, tool, d["org"])
+
     def me(self, user: str) -> dict:
-        return self.creds.status(user)
+        return {**self.creds.status(user), "sites": self.boards.status(user)}
 
-    def connect(self, user: str, org: str, token: str | None) -> dict:
-        return self.creds.connect(user, org, token)
+    def connect(self, user: str, org: str, token: str | None, tool: str = "azure", email: str = "") -> dict:
+        if tool == "azure":
+            self.creds.connect(user, org, token)
+        else:
+            self.boards.connect(user, tool, org, token or "", email)
+        return self.me(user)
 
-    def projects(self, user: str, org: str) -> list[dict]:
+    def disconnect(self, user: str, org: str | None, tool: str = "azure"):
+        if tool == "azure":
+            self.creds.disconnect(user, org)
+        elif org:
+            self.boards.disconnect(user, tool, org)
+
+    def projects(self, user: str, org: str, tool: str = "azure") -> list[dict]:
+        if tool != "azure":
+            return self.client(user, org, tool).projects()
         return self.client(user, devops.org_name(org)).projects()
 
     @staticmethod
@@ -72,7 +100,11 @@ class Tracker:
             raise
 
     # one app project
-    def link(self, s, user: str, org: str, project: str, create: bool = False):
+    def link(self, s, user: str, org: str, project: str, create: bool = False, tool: str = "azure"):
+        if tool not in ("azure", *boards.TOOLS):
+            raise DevOpsError("Choose Azure DevOps, GitLab or Jira.")
+        if tool != "azure":
+            return self._link_board(s, user, tool, org, project, create)
         org = devops.org_name(org)
         project = " ".join(str(project or "").split())[:64]
         if not project:
@@ -82,8 +114,27 @@ class Tracker:
         with s.mutex:
             old = s.data.get("devops") or {}
             same = old.get("org") == c.org and old.get("project") == p["name"]
-            s.data["devops"] = {**(old if same else {}), "org": c.org, "project": p["name"], "linked_by": user, "linked": now(),
+            s.data["devops"] = {**(old if same else {}), "tool": "azure", "org": c.org, "project": p["name"], "linked_by": user, "linked": now(),
                                 "url": f"https://dev.azure.com/{c.org}/{devops.q(p['name'])}"}
+            s.save()
+
+    def _link_board(self, s, user: str, tool: str, site: str, project: str, create: bool):
+        site = boards.site_url(tool, site)
+        c = self.client(user, site, tool)
+        project = " ".join(str(project or "").split())[:100]
+        if not project:
+            raise DevOpsError(f"Choose the {c.NAME} project.")
+        if create:
+            if c.project(project) or (tool == "gitlab" and any(p["name"].split("/")[-1].lower() == project.lower() for p in c.projects())):
+                raise DevOpsError(f"You already have a {c.NAME} project called {project}. Choose it from the list, or use another name.")
+            project = c.create_project(project)["name"]
+        elif not c.project(project):
+            raise DevOpsError(f"There is no {c.NAME} project {project}, or you cannot see it.")
+        info = c.link_info(project)
+        with s.mutex:
+            old = s.data.get("devops") or {}
+            same = old.get("tool") == tool and old.get("org") == site and old.get("project") == project
+            s.data["devops"] = {**(old if same else {}), "tool": tool, "org": site, "project": project, "linked_by": user, "linked": now(), **info}
             s.save()
 
     def unlink(self, s):
@@ -97,10 +148,10 @@ class Tracker:
         """Send the project to DevOps, in the background. Safe to repeat: only what changed is sent."""
         d = s.data.get("devops")
         if not d:
-            raise DevOpsError("Choose the DevOps project first.")
+            raise DevOpsError("Choose the board project first.")
         if not s.data.get("outputs") or not (s.data["outputs"].get("parsed") or {}).get("epics"):
             raise DevOpsError("Finish the requirements first.")
-        client = self.client(user, d["org"])  # fails now, not in the background, if the person is not connected
+        client = self.of(user, d)  # fails now, not in the background, if the person is not connected
         with s.mutex:
             if (d.get("sync") or {}).get("status") == "running":
                 d["again"] = sorted(set(d.get("again") or []) | set(parts))  # sent when this send ends, so no change is lost
@@ -110,7 +161,7 @@ class Tracker:
             s.save()
         threading.Thread(target=self._push, args=(s, client, parts), daemon=True).start()
 
-    def _push(self, s, client: devops.Client, parts: tuple[str, ...]):
+    def _push(self, s, client, parts: tuple[str, ...]):
         d = s.data["devops"]
         sync = d["sync"]
 
@@ -119,6 +170,8 @@ class Tracker:
                 sync["activity"].append({"at": now(), "text": text})
                 s.save()
 
+        if d.get("tool", "azure") != "azure":
+            return self._push_board(s, client, parts, log)
         try:
             reqs = s.data["outputs"]["parsed"]
             apis = s.data.get("api_index")
@@ -168,6 +221,60 @@ class Tracker:
                 sync.update(status="error", error=str(e)[:800], finished=now())
                 s.save()
 
+    def _push_board(self, s, client, parts: tuple[str, ...], log):
+        """The same as _push, for GitLab and Jira."""
+        d, sync = s.data["devops"], s.data["devops"]["sync"]
+        try:
+            reqs = s.data["outputs"]["parsed"]
+            items = board.work_items(reqs, s.data.get("api_index"))
+            log(f"Sending the work items to {client.NAME}")
+            new = boards.push(client, d["project"], reqs, s.data["title"], items, d, log)
+            with s.mutex:
+                d.update(new)
+                s.save()
+            if "sprints" in parts and s.data.get("board"):
+                log("Making the sprints")
+                found = boards.push_sprints(client, d["project"], s.data["board"], d["ids"], log)
+                with s.mutex:
+                    d.update(found)
+                    s.save()
+            if "tests" in parts:
+                log(f"The test cases are {client.NAME} issues, labelled as tests. {client.NAME} has no test plan of its own.")
+            if isinstance(client, boards.GitLab):
+                log("Writing the traceability page in the wiki")
+                live = client.read(d["project"], d["ids"], d.get("kinds") or {})
+                tr = devops.trace(reqs, items, live, self.test_results(s))
+                try:
+                    url = client.wiki_page(d["project"], "Software-Factory/Traceability", wiki_text(s.data["title"], reqs, tr, d, fence=True))
+                    with s.mutex:
+                        d["wiki_url"] = url
+                        s.save()
+                except DevOpsError as e:
+                    log(f"No wiki page: {e}")
+                if "files" in parts:
+                    log("Sending the project files to the GitLab repository")
+                    remote, web = client.repo(d["project"])
+                    url = push_files_to(remote, web.rstrip("/") + f"/-/tree/{BRANCH}", client.git_auth(), s.project, s.dir / "devops-repo", s.data["title"])
+                    with s.mutex:
+                        d["repo_url"] = url
+                        s.save()
+            elif "files" in parts:
+                log("Jira has no code repository, so the project files stay in the app.")
+            with s.mutex:
+                sync.update(status="done", finished=now())
+                again = d.pop("again", None)
+                s.save()
+            self.forget(s)
+            if again:
+                with s.mutex:
+                    d["sync"] = {"status": "running", "by": sync["by"], "started": now(), "activity": [], "error": None, "parts": again}
+                    s.save()
+                self._push(s, client, tuple(again))
+        except Exception as e:  # noqa: BLE001
+            with s.mutex:
+                sync.update(status="error", error=str(e)[:800], finished=now())
+                s.save()
+
     @staticmethod
     def test_results(s) -> dict:
         """The production agent's own test report: passed, failed or not run, by test ID."""
@@ -188,10 +295,13 @@ class Tracker:
             hit = self.cache.get(key)
         if hit and not fresh and hit[0] > time.time():
             return hit[1]
-        c = self.client(user, d["org"])
+        c = self.of(user, d)
         reqs = s.data["outputs"]["parsed"]
         items = board.work_items(reqs, s.data.get("api_index"))
-        live = devops.read_board(c, d["project"], d["ids"], d.get("sprints") or {})
+        if d.get("tool", "azure") == "azure":
+            live = devops.read_board(c, d["project"], d["ids"], d.get("sprints") or {})
+        else:
+            live = c.read(d["project"], d["ids"], d.get("kinds") or {})
         tr = devops.trace(reqs, items, live, self.test_results(s))
         epics = reqs.get("epics", [])
         out = {"linked": True, "sent": True, "items": live, "members": c.members(d["project"]),
@@ -209,14 +319,17 @@ class Tracker:
         item = (d.get("ids") or {}).get(key)
         if not item:
             raise DevOpsError("That work item is not in DevOps yet. Send the project first.")
-        c = self.client(user, d["org"])
+        c = self.of(user, d)
         members = c.members(d["project"]) if "assignee" in change else []
-        devops.update(c, d["project"], item, change, members)
+        if d.get("tool", "azure") == "azure":
+            devops.update(c, d["project"], item, change, members)
+        else:
+            c.update(d["project"], item, change, members, d.get("sprints") or {})
         self.forget(s)
         return self.live(s, user, fresh=True)
 
 
-def wiki_text(title: str, reqs: dict, tr: dict, d: dict) -> str:
+def wiki_text(title: str, reqs: dict, tr: dict, d: dict, fence: bool = False) -> str:
     """The traceability page for the DevOps wiki. DevOps draws the Mermaid graphs itself."""
     rows = tr["requirements"]
     done = sum(r["status"] == "done" for r in rows)
@@ -224,27 +337,33 @@ def wiki_text(title: str, reqs: dict, tr: dict, d: dict) -> str:
            f"{done} of {len(rows)} requirements are done. A requirement is done when all its work items are closed and none of its tests failed.", "",
            "| Requirement | FR or NFR | User stories | Work done | Tests | Status |", "|---|---|---|---|---|---|"]
     ids = d.get("ids") or {}
-    link = lambda k: f"#{ids[k]}" if k in ids else k
+    link = lambda k: f"#{ids[k]}" if k in ids and not fence else k
     for r in rows:
         out.append(f"| {link(r['id'])} {r['statement'][:80].replace('|', '/')} | {r['type']} | {', '.join(r['stories']) or 'none'} | "
                    f"{len(r['work_done'])} of {len(r['work'])} | {len(r['tests_passed'])} passed, {len(r['tests_failed'])} failed of {len(r['tests'])} | {r['status']} |")
     for e in reqs.get("epics", []):
-        out += ["", f"## {e['id']}: {e['name']}", "", "::: mermaid", devops.mermaid(reqs, tr, e["id"]), ":::"]
+        graph = devops.mermaid(reqs, tr, e["id"])
+        out += ["", f"## {e['id']}: {e['name']}", "", *(["```mermaid", graph, "```"] if fence else ["::: mermaid", graph, ":::"])]
     return "\n".join(out) + "\n"
 
 
 def push_files(client: devops.Client, project: str, folder: Path, repo: Path, title: str) -> str:
     """Copy the project files (requirements, prototype, API contracts, code, sprint documents) to the DevOps Git
     repository, on their own branch, so the team's own branches are never touched. Settings files with passwords stay out."""
-    git = shutil.which("git")
-    if not git:
-        raise DevOpsError("Git is not installed, so the files cannot be sent to the DevOps repository.")
     repos = client.call("GET", f"{devops.q(project)}/_apis/git/repositories")["value"]
     if not repos:
         raise DevOpsError("The DevOps project has no Git repository.")
-    remote = repos[0]["remoteUrl"]
+    web = repos[0].get("webUrl") or repos[0]["remoteUrl"]
+    return push_files_to(repos[0]["remoteUrl"], f"{web}?version=GB{BRANCH}", client.auth, folder, repo, title)
+
+
+def push_files_to(remote: str, web: str, auth: str, folder: Path, repo: Path, title: str) -> str:
+    """Azure DevOps and GitLab both take Git over HTTPS with the sign-in in a header."""
+    git = shutil.which("git")
+    if not git:
+        raise DevOpsError("Git is not installed, so the files cannot be sent to the repository.")
     # The sign-in goes in the environment, never in the command line or in a file.
-    env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraheader", "GIT_CONFIG_VALUE_0": f"Authorization: {client.auth}",
+    env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraheader", "GIT_CONFIG_VALUE_0": f"Authorization: {auth}",
            "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 
     def run(*args: str, ok: bool = False) -> subprocess.CompletedProcess:
@@ -259,6 +378,8 @@ def push_files(client: devops.Client, project: str, folder: Path, repo: Path, ti
         run("config", "user.name", "Software Factory app")
         run("config", "user.email", "software-factory@localhost")
         run("remote", "add", "origin", remote)
+    else:
+        run("remote", "set-url", "origin", remote)  # the project may have moved to another board
     have = run("fetch", "-q", "origin", BRANCH, ok=True).returncode == 0
     for child in repo.iterdir():
         if child.name != ".git":
@@ -276,8 +397,7 @@ def push_files(client: devops.Client, project: str, folder: Path, repo: Path, ti
         run("reset", "-q", "--soft", "FETCH_HEAD")
     run("add", "-A")
     if run("diff", "--cached", "--quiet", ok=True).returncode == 0 and have:
-        return f"{remote.split('@')[-1] if '@' in remote else remote}?version=GB{BRANCH}"
+        return web
     run("commit", "-q", "-m", f"Software Factory: {title}"[:200])
     run("push", "-q", "origin", f"HEAD:refs/heads/{BRANCH}")
-    web = repos[0].get("webUrl") or remote
-    return f"{web}?version=GB{BRANCH}"
+    return web

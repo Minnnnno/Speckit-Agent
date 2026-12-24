@@ -339,7 +339,7 @@ function useEdit(ed: Editing, onClose: () => void) {
   return { problem, busy, save };
 }
 
-const AFTER_EDIT = 'Saving changes the requirements: approve them again, and the later steps are marked out of date. If the project is in Azure DevOps, the change goes there too.';
+const AFTER_EDIT = 'Saving changes the requirements: approve them again, and the later steps are marked out of date. If the project is on a board (Azure DevOps, GitLab or Jira), the change goes there too.';
 
 function StoryDialog({ ed, d, story, epic, onClose }: { ed: Editing; d: RequirementsDoc; story?: UserStory; epic?: string; onClose: () => void }) {
   const { problem, busy, save } = useEdit(ed, onClose);

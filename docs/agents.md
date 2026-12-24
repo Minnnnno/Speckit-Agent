@@ -17,8 +17,9 @@ Requirements agent ──▶ requirements.json, epics.md, user-stories.md, techn
         │
         └──▶ Sprint agent ──▶ sprints/plan.json, then the app makes sprint-plan.md, velocity.md and sprint reports
 
-After the requirements, sprint and production agents, the app sends the changes to Azure DevOps.
-The sprint agent can read the DevOps board, read-only, through Microsoft's Azure DevOps MCP server.
+After the requirements, sprint and production agents, the app sends the changes to the project's board: Azure DevOps, GitLab or Jira.
+The sprint agent can read the board, read-only, through Microsoft's Azure DevOps MCP server or Atlassian's Rovo MCP server for Jira. GitLab's MCP server needs a browser sign-in, so the app talks to GitLab's REST API itself.
+The clickable HTML package needs no agent: the app bundles the production frontend itself.
 ```
 
 | Agent | Instructions | Checks by the server |

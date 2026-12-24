@@ -21,6 +21,7 @@ import claude
 import contracts
 import deploy
 import devops
+import package
 import screens
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -332,6 +333,18 @@ def finish(s, name: str) -> dict:
         return {}
     if name == "build":
         return {"report": read_json(s.project / "build" / "build-report.json")}
+    if name == "deploy" and s.data["agents"]["deploy"]["options"]["target"] == "html":
+        a = s.data["agents"]["deploy"]
+
+        def note(text: str):
+            with s.mutex:
+                a["activity"].append({"at": now(), "text": text})
+                s.save()
+        try:
+            made = package.make(s.project, s.dir / "package", find_node(), SIT_CANVAS, ROOT / "ui" / "build_package.mjs", note)
+        except package.PackageError as e:
+            raise RuntimeError(str(e)) from None
+        return {"package": {**made, "token": package.new_token(), "made": now()}}
     if name == "deploy":
         creds = SECRETS.pop(s.id, {})
         work = deploy.temp_folder(s.dir)
@@ -377,7 +390,7 @@ def clean_options(data: dict, name: str, options: dict) -> dict:
     if name == "deploy":
         if options.get("target") not in deploy.TARGETS:
             raise ValueError("Choose where to deploy.")
-        if options["target"] != "docker" and options.get("cost_ok") is not True:
+        if options["target"] not in ("docker", "html") and options.get("cost_ok") is not True:
             raise ValueError("Tick the box to confirm that the deployment may cost money in your cloud account.")
         return {"target": options["target"], "reuse": bool(options.get("reuse"))}
     if name == "prototype":
@@ -415,6 +428,7 @@ def start(s, name: str, options: dict, by: str):
                                   "cost_usd": old.get("cost_usd", 0.0), "error": None}
         if name == "deploy":
             s.data["agents"][name]["deployment"] = old.get("deployment")  # still running until it is replaced or removed
+            s.data["agents"][name]["package"] = old.get("package")
             SECRETS[s.id] = creds
         s.save()
     threading.Thread(target=_run, args=(s, name), daemon=True).start()
@@ -433,7 +447,8 @@ def _run(s, name: str):
         problems, session, before = [], None, a["cost_usd"]
         prompt = prompt_for(s, name, a["options"])
         external = name == "prototype" and PROTOTYPE_COMMAND
-        reuse = name == "deploy" and a["options"].get("reuse") and not deploy.check_files(s.project)
+        html = name == "deploy" and a["options"]["target"] == "html"  # no agent: the app bundles the frontend itself
+        reuse = html or name == "deploy" and a["options"].get("reuse") and not deploy.check_files(s.project)
         for attempt in range(0 if reuse else FIXES + 1):
             if external:
                 r = subprocess.run(PROTOTYPE_COMMAND, shell=True, cwd=s.project, capture_output=True, text=True, encoding="utf-8",
@@ -446,11 +461,12 @@ def _run(s, name: str):
                 if name == "sprint":
                     found = DEVOPS_MCP(s, a["by"])
                     if found:
-                        mcp, extra = found
-                        env, tools = {**env, **extra}, f"{tools},{devops.MCP_READ_TOOLS}"
+                        mcp, extra, read_tools, where = found
+                        env, tools = {**env, **extra}, f"{tools},{read_tools}"
                         if attempt == 0:
-                            prompt += ("\n\n## Azure DevOps\n\nThe project is in Azure DevOps. You may read it with the azure-devops tools, for example the "
-                                       "team's capacity for each sprint, or work that is already in progress. Use them to read only. Plan from input.json.\n")
+                            prompt += (f"\n\n## The board\n\nThe project is in the {where}. You may read it with its MCP tools, for example the "
+                                       "team's capacity for each sprint, or work that is already in progress. Use them to read only. Plan from input.json. "
+                                       "If the tools do not answer, plan without them.\n")
                 out = claude.run(prompt, s.project, s.dir / f"{name}.jsonl", SYSTEM, tools, TIMEOUT[name], log, resume=session, env=env,
                                  on_start=lambda p: s.procs.__setitem__(name, p), mcp=mcp)
                 session = out["session"]
@@ -461,6 +477,8 @@ def _run(s, name: str):
                 break
             log(f"Found {len(problems)} thing(s) to fix")
             prompt = "The app checked your files and found these problems. Fix them all:\n\n" + "\n".join(f"- {p}" for p in problems[:40])
+        if html:
+            log("Making the HTML package")
         if name == "deploy":
             if problems:
                 raise RuntimeError("The files still have problems: " + "; ".join(problems[:5]))
@@ -484,6 +502,16 @@ def _run(s, name: str):
     finally:
         s.procs.pop(name, None)
         SECRETS.pop(s.id, None)
+
+
+def remove_package(s):
+    a = s.data["agents"].get("deploy") or {}
+    with s.mutex:
+        if a.get("status") == "running":
+            raise ValueError("Wait for the deployment to finish.")
+        shutil.rmtree(s.dir / "package", ignore_errors=True)
+        a["package"] = None
+        s.save()
 
 
 def remove_deployment(s, options: dict):

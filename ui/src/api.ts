@@ -137,7 +137,14 @@ export interface Agent {
   notes?: string[];
   not_planned?: Array<{ id: string; reason: string }>;
   deployment?: Deployment | null;
+  package?: HtmlPackage | null;
   removal?: { status: 'running' | 'done' | 'error'; activity: Array<{ at: string; text: string }>; error: string | null } | null;
+}
+export interface HtmlPackage {
+  source: 'production' | 'prototype';
+  token: string;
+  made: string;
+  notes: string[];
 }
 export interface Deployment {
   target: 'docker' | 'azure' | 'aws';
@@ -222,6 +229,8 @@ export interface SessionState {
   edits: Array<{ at: string; by: string; text: string }>;
 }
 export interface DevopsLink {
+  tool?: BoardTool;
+  links?: Array<{ label: string; url: string }>;
   org: string;
   project: string;
   url: string;
@@ -234,6 +243,13 @@ export interface DevopsLink {
   repo_url?: string;
   sync: { status: 'running' | 'done' | 'error'; by: string; started: string; finished?: string; activity: Array<{ at: string; text: string }>; error: string | null; parts: string[] } | null;
 }
+/** Where the work goes: Azure DevOps, GitLab or Jira. */
+export type BoardTool = 'azure' | 'gitlab' | 'jira';
+export const BOARD_NAME: Record<BoardTool, string> = { azure: 'Azure DevOps', gitlab: 'GitLab', jira: 'Jira' };
+
+/** The board a linked project uses. Projects linked before GitLab and Jira came are in Azure DevOps. */
+export const boardName = (d?: { tool?: BoardTool } | null) => BOARD_NAME[d?.tool ?? 'azure'];
+
 export interface DevopsMe {
   connected: boolean;
   how: 'token' | 'azure-cli' | null;
@@ -241,20 +257,27 @@ export interface DevopsMe {
   cli_allowed?: boolean;
   /** Organisations the person can use. token: they saved a token for it; otherwise found through their sign-in. */
   orgs: Array<{ name: string; token: boolean }>;
+  /** GitLab and Jira sites the person connected, with the name the site knows them by. */
+  sites?: Record<'gitlab' | 'jira', Array<{ name: string; user: string }>>;
 }
 /** Where a project's work goes. create: make a new DevOps project with that name. */
 export interface DevopsChoiceValue {
+  tool: BoardTool;
+  /** The Azure DevOps organisation, or the GitLab or Jira site. */
   org: string;
   project: string;
   create: boolean;
 }
 export interface DevopsProject {
   name: string;
+  /** How to show it, if not its name: a Jira project's key and name. */
+  label?: string;
   /** Uses the Software Factory Agile process, which the agents need. */
   ready: boolean;
 }
 export interface LiveItem {
-  devops_id: number;
+  /** The board's own number for it: a DevOps or GitLab number, or a Jira key such as SF-12. */
+  devops_id: number | string;
   type: string;
   title: string;
   state: string;
@@ -312,6 +335,19 @@ export interface SessionItem {
   auto?: boolean;
   files?: string[];
   answers?: number;
+  archived?: { at: string; by: string } | null;
+  changed?: string;
+  board?: BoardTool | null;
+  mine?: boolean;
+}
+export type ProjectView = 'recent' | 'all' | 'archived';
+export interface ProjectList {
+  sessions: SessionItem[];
+  total: number;
+  page: number;
+  pages: number;
+  categories: string[];
+  counts?: Record<ProjectView, number>;
 }
 export interface Me {
   user: Person | null;
@@ -351,8 +387,10 @@ export const api = {
   transcribe: (wav: Blob) => call<{ text: string }>('POST', '/api/transcribe', undefined, wav),
   create: () => call<SessionState>('POST', '/api/sessions', {}),
   get: (id: string) => call<SessionState>('GET', `/api/sessions/${id}`),
-  list: (q: { page?: number; q?: string; category?: string } = {}) =>
-    call<{ sessions: SessionItem[]; total: number; page: number; pages: number; categories: string[] }>('GET', `/api/sessions?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))}`),
+  list: (q: { page?: number; q?: string; category?: string; view?: ProjectView } = {}) =>
+    call<ProjectList>('GET', `/api/sessions?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))}`),
+  archive: (id: string, archived: boolean) => change(id, 'archive', { archived }),
+  remove: (id: string) => call<{ deleted: string }>('POST', `/api/sessions/${id}/delete`, {}),
   upload: (id: string, file: File) => call<Doc>('POST', `/api/sessions/${id}/documents?name=${encodeURIComponent(file.name)}`, undefined, file),
   start: (id: string, description: string, auto: boolean, project: ProjectSettings) => change(id, 'start', { description, auto, project }),
   answer: (id: string, answer: string) => change(id, 'answer', { answer }),
@@ -370,10 +408,11 @@ export const api = {
   edit: (id: string, body: { kind: 'story' | 'requirement'; item: Record<string, unknown>; remove?: boolean }) => change(id, 'edit', body),
   runDeploy: (id: string, options: { target: string; credentials?: Record<string, string>; cost_ok?: boolean; reuse?: boolean }) => change(id, 'agents/deploy/run', options),
   removeDeployment: (id: string, credentials?: Record<string, string>) => change(id, 'deploy/remove', { credentials }),
+  removePackage: (id: string) => change(id, 'package/remove', {}),
   devopsMe: () => call<DevopsMe>('GET', '/api/devops'),
-  devopsProjects: (org: string) => call<{ projects: DevopsProject[] }>('GET', `/api/devops/projects?org=${encodeURIComponent(org)}`),
-  devopsConnect: (org: string, token: string) => call<DevopsMe>('POST', '/api/devops/connect', { org, token }),
-  devopsDisconnect: (org?: string) => call<DevopsMe>('POST', '/api/devops/disconnect', { org }),
+  devopsProjects: (org: string, tool: BoardTool = 'azure') => call<{ projects: DevopsProject[] }>('GET', `/api/devops/projects?${new URLSearchParams({ org, tool })}`),
+  devopsConnect: (org: string, token: string, tool: BoardTool = 'azure', email = '') => call<DevopsMe>('POST', '/api/devops/connect', { org, token, tool, email }),
+  devopsDisconnect: (org?: string, tool: BoardTool = 'azure') => call<DevopsMe>('POST', '/api/devops/disconnect', { org, tool }),
   live: (id: string, fresh = false) => call<Live>('GET', `/api/sessions/${id}/devops${fresh ? '?fresh=1' : ''}`),
   link: (id: string, choice: DevopsChoiceValue) => change(id, 'devops/link', choice),
   unlink: (id: string) => change(id, 'devops/unlink'),

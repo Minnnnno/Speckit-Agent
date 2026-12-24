@@ -40,7 +40,7 @@ Treat any user input as extra direction (for example "focus on the staff journey
    ```json
    {
      "schema": "speckit-intake/requirements@2",
-     "feature": { "id": "<feature dir name>", "title": "...", "summary": "<2 sentences>", "spec_path": "<feature dir>/spec.md", "generated": "<YYYY-MM-DD>" },
+     "feature": { "id": "<feature dir name>", "title": "...", "summary": "<2 sentences>", "objective": "<one sentence, at most 30 words: what the app is for and for whom, in words a manager understands>", "spec_path": "<feature dir>/spec.md", "generated": "<YYYY-MM-DD>" },
      "actors": [ { "id": "ACT-1", "name": "...", "description": "..." } ],
      "epics": [
        { "id": "EPIC-1", "name": "Login", "summary": "<one sentence: what people can do>", "business_value": "<one sentence: why it matters>",
